@@ -1,45 +1,42 @@
--- Задача 4: таблицы books, lessons, users
-
--- ── Книги: учебные материалы, общие для всех пользователей ──
--- Текст и структура хранятся отдельно от прогресса: одна книга
--- доступна многим пользователям (см. README, схема данных).
+-- Задача 4: таблицы books, lessons, users (синхронизировано с кодом)
+-- Книги: учебные материалы, общие для всех пользователей.
+-- book_id — строковый UUID: генерируется моделью (Book), а не базой,
+-- чтобы InMemory- и Pg-реализации имели одинаковый контракт.
 CREATE TABLE IF NOT EXISTS books (
-    book_id       BIGSERIAL    PRIMARY KEY,
-    title         VARCHAR(200) NOT NULL,
-    author        VARCHAR(200),
-    total_lessons INT          NOT NULL DEFAULT 0,
-    source_text   TEXT,
-    created_at    TIMESTAMPTZ  NOT NULL DEFAULT now()
+ book_id VARCHAR(36) PRIMARY KEY,
+ title VARCHAR(200) NOT NULL,
+ author VARCHAR(200),
+ total_lessons INT NOT NULL DEFAULT 0,
+ source_text TEXT,
+ created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-
--- ── Уроки: блоки, на которые книга разбита сплиттером ──
+-- Уроки: блоки, на которые книга разбита сплиттером.
 -- questions — JSON того же формата, что пишет QuestionCodec:
 -- вопросы генерируются один раз при загрузке материала и
 -- переиспользуются всеми пользователями этой книги.
--- Для уроков, где вопросов не сгенерировалось (текст слишком короткий), поле остаётся NULL.
+-- Для уроков без сгенерированных вопросов поле остаётся NULL.
 CREATE TABLE IF NOT EXISTS lessons (
-    lesson_id     BIGSERIAL PRIMARY KEY,
-    book_id       BIGINT    NOT NULL REFERENCES books(book_id) ON DELETE CASCADE,
-    lesson_number INT       NOT NULL,
-    content       TEXT      NOT NULL,
-    questions     JSONB,
-    -- один и тот же номер не может повторяться в рамках одной книги
-    UNIQUE (book_id, lesson_number)
+ lesson_id VARCHAR(36) PRIMARY KEY,
+ book_id VARCHAR(36) NOT NULL REFERENCES books(book_id) ON DELETE CASCADE,
+ lesson_number INT NOT NULL,
+ topic VARCHAR(300),
+ content TEXT NOT NULL,
+ questions JSONB,
+ -- один и тот же номер не может повторяться в рамках одной книги
+ UNIQUE (book_id, lesson_number)
 );
-
 CREATE INDEX IF NOT EXISTS idx_lessons_book_id ON lessons (book_id);
-
--- ── Пользователи: профиль и текущий прогресс ──
+-- Пользователи: профиль и текущий прогресс.
 -- vk_id — идентификатор пользователя VK (peer_id без минуса);
--- unique: один профиль на одного пользователя VK.
+-- UNIQUE: один профиль на одного пользователя VK.
 -- progress — JSONB: статус/попытки/последняя оценка по каждому уроку.
 -- schedule_settings — под задачу 5 (расписание), пока NULL.
 CREATE TABLE IF NOT EXISTS users (
-    user_id           BIGSERIAL   PRIMARY KEY,
-    vk_id             BIGINT      NOT NULL UNIQUE,
-    current_book_id   BIGINT      REFERENCES books(book_id) ON DELETE SET NULL,
-    current_lesson    INT,
-    progress          JSONB       NOT NULL DEFAULT '{}'::jsonb,
-    schedule_settings JSONB,
-    created_at        TIMESTAMPTZ NOT NULL DEFAULT now()
+ user_id BIGSERIAL PRIMARY KEY,
+ vk_id BIGINT NOT NULL UNIQUE,
+ current_book_id VARCHAR(36) REFERENCES books(book_id) ON DELETE SET NULL,
+ current_lesson INT,
+ progress JSONB NOT NULL DEFAULT '{}'::jsonb,
+ schedule_settings JSONB,
+ created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
