@@ -15,6 +15,8 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -157,6 +159,11 @@ public class VKPlatform implements Platform {
             throw new RuntimeException("Не удалось получить Long Poll сервер", e);
         }
     }
+    
+    /** Пул потоков обработки сообщений: каждое сообщение обрабатывается
+     *  в своей задаче, медленный /upload одного пользователя не задерживает
+     *  остальных. JDBC-соединения выдаёт пул HikariCP — по одному на поток. */
+    private final ExecutorService messagePool = Executors.newFixedThreadPool(4);
 
     private void pollEvents() throws Exception {
         String url = lpServer
@@ -211,9 +218,30 @@ public class VKPlatform implements Platform {
                 }
 
                 LOG.info("Получено сообщение от " + peerId + ": " + text);
-                String reply = bot.processMessage(text, peerId, attachmentUrls);
-                sendMessage(peerId, reply);
+                dispatchMessage(peerId, text, attachmentUrls);
             }
         }
+    }
+
+    /** Обрабатывает сообщение в отдельном потоке пула. Цикл опроса Long Poll
+     *  не блокируется на обработке и мгновенно возвращается к опросу VK. */
+    private void dispatchMessage(long peerId, String text, List<String> attachments) {
+        messagePool.submit(() -> {
+            long started = System.nanoTime();
+            try {
+                String reply = bot.processMessage(text, peerId, attachments);
+                sendMessage(peerId, reply);
+            } catch (Exception e) {
+                LOG.log(Level.WARNING, "Ошибка обработки сообщения от " + peerId, e);
+                try {
+                    sendMessage(peerId, "⚠️ Произошла ошибка при обработке сообщения. Попробуйте ещё раз.");
+                } catch (Exception sendError) {
+                    LOG.log(Level.WARNING, "Не удалось отправить сообщение об ошибке пользователю " + peerId, sendError);
+                }
+            } finally {
+                long ms = (System.nanoTime() - started) / 1_000_000;
+                LOG.info("Сообщение от " + peerId + " обработано за " + ms + " мс");
+            }
+        });
     }
 }
