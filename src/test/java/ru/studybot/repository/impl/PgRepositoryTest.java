@@ -209,4 +209,39 @@ class PgRepositoryTest {
         assertEquals(1, repo.findAll().stream().filter(p -> p.getPeerId() == peerId).count());
         assertEquals(LessonScore.Status.PASSED, repo.findByPeerId(peerId).getLastLessonStatus());
     }
+
+    /** Pg-путь: неизвестное название книги даёт null, а не исключение —
+     *  команду /learn с опечаткой пользователь получит как внятный отказ. */
+    @Test
+    void findByTitleUnknownReturnsNull() {
+        assertNull(new PgBookRepository().findByTitle("Нет такой книги " + UUID.randomUUID()));
+    }
+
+    /** Урок без сгенерированных вопросов (NULL в JSONB) корректно
+     *  проходит сохранение и чтение — null не ломает mapRow. */
+    @Test
+    void lessonWithoutQuestionsSurvivesRoundTrip() {
+        PgLessonRepository repo = new PgLessonRepository();
+        Book book = createBook("Книга без вопросов " + UUID.randomUUID());
+        Lesson lesson = new Lesson(book.getId(), 1, "1. Пустой.", "Короткий текст.");
+        repo.save(lesson);
+        Lesson restored = repo.findByBookId(book.getId()).get(0);
+        assertNull(restored.getQuestions());
+        assertEquals("1. Пустой.", restored.getTopic());
+    }
+
+    /** deleteByBookId удаляет только уроки своей книги, не задевая чужие. */
+    @Test
+    void deleteByBookIdRemovesOnlyOwnLessons() {
+        PgLessonRepository repo = new PgLessonRepository();
+        Book bookA = createBook("Книга А " + UUID.randomUUID());
+        Book bookB = createBook("Книга Б " + UUID.randomUUID());
+        repo.save(new Lesson(bookA.getId(), 1, "1. А.", "Текст А"));
+        repo.save(new Lesson(bookB.getId(), 1, "1. Б.", "Текст Б"));
+
+        repo.deleteByBookId(bookA.getId());
+
+        assertTrue(repo.findByBookId(bookA.getId()).isEmpty());
+        assertEquals(1, repo.findByBookId(bookB.getId()).size(), "Чужие уроки не задеты");
+    }
 }
