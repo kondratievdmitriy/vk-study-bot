@@ -17,14 +17,18 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * PostgreSQL-реализация хранилища прогресса пользователей (задача 4).
+ * PostgreSQL-реализация хранилища прогресса пользователей (задача 4)
+ * и расписания напоминаний (задача 5).
  * <p>
  * Структура columns по схеме БД: vk_id — идентификатор пользователя,
  * current_book_id/current_lesson — текущая позиция, progress — JSONB,
  * в котором хранятся статус изучения, статус последнего теста
  * и счётчик попыток по урокам: {"status": "STUDYING",
  * "lastLessonStatus": "PASSED", "attempts": {"1": 2}}.
- * Поле schedule_settings остаётся за задачей 5 — этот репозиторий его не трогает.
+ * </p>
+ * <p>
+ * Два upsert живут независимо: save() не трогает schedule_settings,
+ * saveScheduleSettings() не трогает progress и текущую позицию.
  * </p>
  */
 public class PgUserProgressRepository implements UserProgressRepository {
@@ -47,6 +51,18 @@ public class PgUserProgressRepository implements UserProgressRepository {
             SELECT vk_id, current_book_id, current_lesson, progress
             FROM users ORDER BY user_id
             """;
+
+    // ── Задача 5: расписание напоминаний (JSONB schedule_settings) ──
+
+    private static final String SAVE_SCHEDULE_SQL = """
+            INSERT INTO users (vk_id, schedule_settings)
+            VALUES (?, ?::jsonb)
+            ON CONFLICT (vk_id) DO UPDATE
+                SET schedule_settings = EXCLUDED.schedule_settings
+            """;
+
+    private static final String FIND_SCHEDULE_SQL =
+            "SELECT schedule_settings FROM users WHERE vk_id = ?";
 
     private final ObjectMapper mapper = new ObjectMapper();
 
@@ -89,6 +105,31 @@ public class PgUserProgressRepository implements UserProgressRepository {
             return result;
         } catch (SQLException e) {
             throw new IllegalStateException("Не удалось прочитать прогресс пользователей", e);
+        }
+    }
+
+    @Override
+    public void saveScheduleSettings(long peerId, String scheduleJson) {
+        try (Connection c = Database.getConnection();
+             PreparedStatement ps = c.prepareStatement(SAVE_SCHEDULE_SQL)) {
+            ps.setLong(1, peerId);
+            ps.setString(2, scheduleJson);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new IllegalStateException("Не удалось сохранить расписание в PostgreSQL", e);
+        }
+    }
+
+    @Override
+    public String findScheduleSettings(long peerId) {
+        try (Connection c = Database.getConnection();
+             PreparedStatement ps = c.prepareStatement(FIND_SCHEDULE_SQL)) {
+            ps.setLong(1, peerId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getString("schedule_settings") : null;
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("Не удалось прочитать расписание из PostgreSQL", e);
         }
     }
 
@@ -140,3 +181,4 @@ public class PgUserProgressRepository implements UserProgressRepository {
         return progress;
     }
 }
+

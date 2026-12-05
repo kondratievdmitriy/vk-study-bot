@@ -14,9 +14,8 @@ import java.util.*;
 /**
  * Команда управления расписанием напоминаний (Задача 5).
  * <p>
- * Реализует интерфейс {@link Command}. Вся бизнес-логика валидации и сборки JSON
- * инкапсулирована здесь. Прямой доступ к БД отсутствует, используется только
- * {@link UserProgressRepository}.
+ * Вся бизнес-логика валидации и сборки JSON инкапсулирована здесь.
+ * Прямой доступ к БД отсутствует, используется только {@link UserProgressRepository}.
  * </p>
  * <p>
  * Формат сохраняемого JSON (согласно п. 4 ТЗ):
@@ -25,12 +24,21 @@ import java.util.*;
  *   "enabled": true,
  *   "time": "19:00",
  *   "days": ["MONDAY", "WEDNESDAY"],
- *   "message": "Пора заниматься!",
+ *   "message": "Пора заниматься! Используйте /learn, чтобы продолжить.",
  *   "lastSent": null
  * }
  * </pre>
- * Дни недели сохраняются как полные имена констант {@link java.time.DayOfWeek}
- * (MONDAY, TUESDAY и т.д.), чтобы планировщик мог сравнивать их с текущим днём недели.
+ * Дни недели сохраняются как полные имена констант {@link java.time.DayOfWeek},
+ * чтобы планировщик сравнивал их с {@code LocalDate.now().getDayOfWeek().name()} напрямую.
+ * </p>
+ * <p>
+ * ФИКС (имя команды): {@code getName()} возвращает "schedule" без слеша —
+ * {@code Bot.processMessage} срезает "/" ДО поиска в реестре, и имя со слешем
+ * делало команду недостижимой (в /help она показывалась как "//schedule").
+ * </p>
+ * <p>
+ * ФИКС (разбор дней): дни принимаются и через запятую («пн,ср»), и через
+ * пробел («пн ср») — раньше второй вариант молча терял все дни, кроме первого.
  * </p>
  */
 public class ScheduleCommand implements Command {
@@ -52,7 +60,16 @@ public class ScheduleCommand implements Command {
             Map.entry("вс", "SUNDAY"), Map.entry("воскресенье", "SUNDAY")
     );
 
-    private static final String DEFAULT_REMINDER_MESSAGE = 
+    /** Обратный маппинг для показа пользователю: MONDAY → «пн». */
+    private static String toRussianDay(String dayConstant) {
+        return DAY_MAPPING.entrySet().stream()
+                .filter(e -> e.getValue().equals(dayConstant))
+                .map(Map.Entry::getKey)
+                .findFirst()
+                .orElse(dayConstant);
+    }
+
+    private static final String DEFAULT_REMINDER_MESSAGE =
             "Пора заниматься! Используйте /learn, чтобы продолжить.";
 
     public ScheduleCommand(UserProgressRepository repository) {
@@ -61,26 +78,25 @@ public class ScheduleCommand implements Command {
 
     @Override
     public String getName() {
-        return "/schedule";
+        return "schedule"; // без слеша: слеш срезается в Bot до поиска в реестре
     }
 
     @Override
     public String getDescription() {
-        return "Управление расписанием напоминаний. Формат: /schedule [время дни] | on | off";
+        return "Управление расписанием напоминаний";
     }
 
     @Override
     public String getDetailedHelp() {
-        return "Управление расписанием напоминаний:\n" +
-               "  /schedule              - показать текущее расписание\n" +
-               "  /schedule 19:00 пн,ср  - задать время (08:00-22:00) и дни\n" +
-               "  /schedule off          - выключить напоминания\n" +
-               "  /schedule on           - включить напоминания";
+        return "Управление расписанием напоминаний:\n"
+                + "  /schedule              — показать текущее расписание\n"
+                + "  /schedule 19:00 пн,ср  — задать время (08:00–22:00) и дни\n"
+                + "  /schedule off          — выключить напоминания\n"
+                + "  /schedule on           — включить напоминания";
     }
 
     @Override
     public String execute(MessageContext context) {
-        // Используем аксессоры Java record (peerId() и args())
         long peerId = context.peerId();
         String args = context.args() != null ? context.args().trim() : "";
 
@@ -101,7 +117,7 @@ public class ScheduleCommand implements Command {
 
     private String showCurrentSchedule(long peerId) {
         String json = repository.findScheduleSettings(peerId);
-        
+
         if (json == null || json.isBlank()) {
             return "Расписание не задано. Используйте: /schedule 19:00 пн,ср,пт";
         }
@@ -111,25 +127,25 @@ public class ScheduleCommand implements Command {
             boolean enabled = node.path("enabled").asBoolean(true);
             String time = node.path("time").asText();
             JsonNode daysNode = node.path("days");
-            
+
             List<String> days = new ArrayList<>();
             if (daysNode.isArray()) {
                 for (JsonNode day : daysNode) {
-                    days.add(day.asText());
+                    days.add(toRussianDay(day.asText()));
                 }
             }
 
             String status = enabled ? "✅ Включено" : "⏸ Выключено";
-            return String.format("Ваше расписание:\nСтатус: %s\nВремя: %s\nДни: %s", 
+            return String.format("Ваше расписание:\nСтатус: %s\nВремя: %s\nДни: %s",
                     status, time, String.join(", ", days));
         } catch (Exception e) {
-            return "Ошибка чтения расписания. Попробуйте задать его заново.";
+            return "Ошибка чтения расписания. Попробуйте задать его заново: /schedule 19:00 пн,ср";
         }
     }
 
     private String toggleSchedule(long peerId, boolean enabled) {
         String json = repository.findScheduleSettings(peerId);
-        
+
         if (json == null || json.isBlank()) {
             return "Сначала задайте расписание командой /schedule 19:00 пн,ср";
         }
@@ -138,10 +154,10 @@ public class ScheduleCommand implements Command {
             JsonNode node = objectMapper.readTree(json);
             ((ObjectNode) node).put("enabled", enabled);
             repository.saveScheduleSettings(peerId, node.toString());
-            
+
             return enabled ? "Напоминания включены!" : "Напоминания выключены.";
         } catch (Exception e) {
-            return "Ошибка обновления статуса. Попробуйте задать расписание заново.";
+            return "Ошибка обновления статуса. Попробуйте задать расписание заново: /schedule 19:00 пн,ср";
         }
     }
 
@@ -152,12 +168,13 @@ public class ScheduleCommand implements Command {
         }
 
         String timeStr = parts[0];
-        String daysStr = parts[1];
+        // Дни — всё, что после времени. Поддерживаем «пн,ср» и «пн ср»:
+        // остальные токены склеиваются запятыми, «пн ср» → «пн,ср».
+        String daysStr = String.join(",", Arrays.copyOfRange(parts, 1, parts.length));
 
-        // 1. Валидация времени (08:00 - 22:00 согласно п. 6 ТЗ)
-        LocalTime time;
+        // 1. Валидация времени (08:00–22:00 согласно п. 6 ТЗ)
         try {
-            time = LocalTime.parse(timeStr, DateTimeFormatter.ofPattern("HH:mm"));
+            LocalTime time = LocalTime.parse(timeStr, DateTimeFormatter.ofPattern("HH:mm"));
             if (time.isBefore(LocalTime.of(8, 0)) || time.isAfter(LocalTime.of(22, 0))) {
                 return "Время должно быть в диапазоне от 08:00 до 22:00.";
             }
@@ -168,11 +185,12 @@ public class ScheduleCommand implements Command {
         // 2. Валидация дней недели
         String[] dayTokens = daysStr.split(",");
         Set<String> validDays = new LinkedHashSet<>();
-        
+
         for (String token : dayTokens) {
             String mappedDay = DAY_MAPPING.get(token.trim().toLowerCase());
             if (mappedDay == null) {
-                return "Неверный формат дня недели: '" + token + "'. Используйте пн, вт, ср, чт, пт, сб, вс.";
+                return "Неверный формат дня недели: '" + token + "'. "
+                        + "Используйте пн, вт, ср, чт, пт, сб, вс (через запятую или пробел).";
             }
             validDays.add(mappedDay);
         }
@@ -185,19 +203,23 @@ public class ScheduleCommand implements Command {
         ObjectNode rootNode = objectMapper.createObjectNode();
         rootNode.put("enabled", true);
         rootNode.put("time", timeStr);
-        
+
         ArrayNode daysArray = rootNode.putArray("days");
         for (String day : validDays) {
             daysArray.add(day);
         }
-        
-        rootNode.put("message", DEFAULT_REMINDER_MESSAGE);
-        rootNode.putNull("lastSent"); // Сбрасываем lastSent при создании/обновлении расписания
 
-        // 4. Сохранение через репозиторий (Upsert)
+        rootNode.put("message", DEFAULT_REMINDER_MESSAGE);
+        rootNode.putNull("lastSent"); // сбрасываем lastSent при создании/обновлении расписания
+
+        // 4. Сохранение через репозиторий (upsert)
         repository.saveScheduleSettings(peerId, rootNode.toString());
 
-        return String.format("Расписание сохранено!\nНапоминания будут приходить в %s по дням: %s", 
-                timeStr, String.join(", ", validDays));
+        List<String> russianDays = new ArrayList<>();
+        for (String day : validDays) {
+            russianDays.add(toRussianDay(day));
+        }
+        return String.format("Расписание сохранено!\nНапоминания будут приходить в %s по дням: %s",
+                timeStr, String.join(", ", russianDays));
     }
 }

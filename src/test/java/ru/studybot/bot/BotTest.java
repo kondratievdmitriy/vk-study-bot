@@ -65,6 +65,17 @@ class BotTest {
         assertTrue(bot.processMessage("/help author", 1L, List.of()).contains("author"));
     }
 
+    /** Регрессия: /schedule маршрутизируется через Bot — ловит дефект имени
+     *  команды со слешем (реестр хранит "schedule", Bot ищет "schedule"). */
+    @Test
+    void scheduleCommandIsRouted() {
+        registry.register(new ru.studybot.command.ScheduleCommand(
+                new ru.studybot.repository.impl.InMemoryUserProgressRepository()));
+        String result = bot.processMessage("/schedule", 1L, List.of());
+        assertTrue(result.contains("Расписание") || result.contains("расписание"));
+    }
+
+
     /** Вложение обрабатывается: недоступный URL даёт ошибку чтения, а не исключение.
      *  localhost:1 — соединение отклоняется мгновенно, тест не зависит от сети. */
     @Test

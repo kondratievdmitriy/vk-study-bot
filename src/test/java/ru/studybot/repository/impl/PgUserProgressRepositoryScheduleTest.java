@@ -1,235 +1,240 @@
 package ru.studybot.repository.impl;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import ru.studybot.db.Database;
-import ru.studybot.repository.UserProgressRepository;
+import ru.studybot.model.UserProgress;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * Интеграционные тесты для методов расписания в {@link PgUserProgressRepository}
- * (Задача 5, п. 7 ТЗ).
+ * Интеграционные тесты расписания (задача 5) против реального PostgreSQL.
  * <p>
- * <b>Что проверяют эти тесты:</b>
- * <ul>
- *     <li>{@code findScheduleSettings} возвращает {@code null} для нового пользователя.</li>
- *     <li>{@code saveScheduleSettings} сохраняет JSON и {@code findScheduleSettings}
- *         возвращает его без изменений (round-trip).</li>
- *     <li>Upsert-логика: повторный вызов {@code saveScheduleSettings} для того же
- *         {@code vk_id} обновляет колонку {@code schedule_settings}, не создавая
- *         дубликатов и не затирая другие поля (progress, current_book_id и т.д.).</li>
- *     <li>Очистка тестовых данных в {@code @AfterEach} — база не накапливает мусор.</li>
- * </ul>
+ * Колонка schedule_settings имеет тип JSONB: база канонизирует JSON
+ * (переупорядочивает ключи, убирает пробелы). Поэтому все сравнения —
+ * СЕМАНТИЧЕСКИЕ (через Jackson readTree), а не строковые: строковые
+ * assertEquals против JSONB невозможны в принципе.
+ * Пустая строка — не валидный JSON: JSONB-колонка обязана её отвергнуть,
+ * и тест фиксирует это как контракт схемы, а не дефект.
  * </p>
  * <p>
- * <b>Требования ТЗ (п. 7):</b>
- * <ul>
- *     <li>Тестовые vk_id — только из диапазона 900 000 000+ (конвенция TEST_PEER_ID_BASE).</li>
- *     <li>Чистка в {@code @AfterEach}.</li>
- *     <li>Тесты добавляются поверх существующих из Задачи 4, не ломая их.</li>
- * </ul>
- * </p>
- * <p>
- * <b>Важно:</b> эти тесты требуют работающую PostgreSQL. Если БД недоступна,
- * тесты упадут с понятной ошибкой. В CI/CD они должны запускаться только
- * при наличии тестовой БД (обычно это настраивается через профили Maven).
+ * Тестовые vk_id — из диапазона 900 000 000+; чистка в @AfterEach.
+ * Если база недоступна — тесты пропускаются (assumeTrue), не ломая сборку.
  * </p>
  */
 class PgUserProgressRepositoryScheduleTest {
 
-    /**
-     * Базовый ID для тестовых пользователей (согласно конвенции из ТЗ, п. 7).
-     * Все тестовые vk_id должны быть >= этого значения, чтобы очистка через
-     * {@code DELETE FROM users WHERE vk_id >= TEST_PEER_ID_BASE} не задела
-     * реальных пользователей.
-     */
     private static final long TEST_PEER_ID_BASE = 900_000_000L;
+    private static final ObjectMapper MAPPER = new ObjectMapper();
 
-    /** Тестовый peerId для проверки сохранения/чтения. */
-    private static final long TEST_PEER_ID_1 = TEST_PEER_ID_BASE + 1;
+    /** Стандартный текст напоминания — тот же, что ставит ScheduleCommand. */
+    private static final String DEFAULT_MESSAGE =
+            "Пора заниматься! Используйте /learn, чтобы продолжить.";
 
-    /** Второй тестовый peerId для проверки upsert-логики. */
-    private static final long TEST_PEER_ID_2 = TEST_PEER_ID_BASE + 2;
+    private static Connection connection;
+    private final List<Long> createdPeerIds = new ArrayList<>();
 
-    private UserProgressRepository repository;
-
-    @BeforeEach
-    void setUp() {
-        repository = new PgUserProgressRepository();
-        // Гарантируем чистоту перед каждым тестом (на случай, если предыдущий тест упал)
-        cleanup();
+    @BeforeAll
+    static void connect() {
+        try {
+            connection = Database.getConnection();
+        } catch (Exception e) {
+            connection = null;
+        }
+        assumeTrue(connection != null,
+                "PostgreSQL недоступен — интеграционные тесты расписания пропущены");
     }
 
     @AfterEach
-    void tearDown() {
-        // ОБЯЗАТЕЛЬНАЯ ОЧИСТКА: удаляем тестовые данные, чтобы база не накапливала мусор.
-        // Это требование п. 7 ТЗ: "чистка в @AfterEach — база не должна накапливать мусор".
-        cleanup();
+    void cleanup() {
+        if (connection == null) {
+            return;
+        }
+        for (Long peerId : createdPeerIds) {
+            try (PreparedStatement ps = connection.prepareStatement(
+                    "DELETE FROM users WHERE vk_id = ?")) {
+                ps.setLong(1, peerId);
+                ps.executeUpdate();
+            } catch (SQLException ignored) {
+                // чистка не должна ломать результат теста
+            }
+        }
+        createdPeerIds.clear();
     }
 
-    /**
-     * Удаляет все тестовые записи из таблицы users.
-     * <p>
-     * Используем {@code WHERE vk_id >= TEST_PEER_ID_BASE}, чтобы не задеть реальных
-     * пользователей. Это безопаснее, чем {@code TRUNCATE} или {@code DELETE} без условий.
-     * </p>
-     */
-    private void cleanup() {
-        try (Connection c = Database.getConnection();
-             PreparedStatement ps = c.prepareStatement(
-                     "DELETE FROM users WHERE vk_id >= ?")) {
-            ps.setLong(1, TEST_PEER_ID_BASE);
+    /** Свежий тестовый vk_id: заранее чистим возможный остаток прошлых прогонов. */
+    private long newPeerId() {
+        long peerId = TEST_PEER_ID_BASE + new Random().nextInt(1_000_000);
+        try (PreparedStatement ps = connection.prepareStatement(
+                "DELETE FROM users WHERE vk_id = ?")) {
+            ps.setLong(1, peerId);
             ps.executeUpdate();
-        } catch (SQLException e) {
-            // Если БД недоступна, тесты всё равно должны честно упасть с понятной ошибкой
-            throw new RuntimeException("Не удалось очистить тестовые данные из БД", e);
+        } catch (SQLException ignored) {
+            // нет строки — не страшно
+        }
+        createdPeerIds.add(peerId);
+        return peerId;
+    }
+
+    /** JSON расписания в формате задачи 5 со стандартным сообщением напоминания.
+     *  Имя отличается от scheduleJsonWithMessage с первого аргумента,
+     *  поэтому перегрузки не создают неоднозначности вызова. */
+    private static String scheduleJson(String time, String... days) {
+        return scheduleJsonWithMessage(time, DEFAULT_MESSAGE, days);
+    }
+
+    /** JSON расписания с явным текстом сообщения — нужен тесту LargeJson
+     *  (нельзя класть произвольную строку на позицию дней). */
+    private static String scheduleJsonWithMessage(String time, String message, String... days) {
+        ObjectNode node = MAPPER.createObjectNode();
+        node.put("enabled", true);
+        node.put("time", time);
+        ArrayNode arr = node.putArray("days");
+        for (String d : days) {
+            arr.add(d);
+        }
+        node.put("message", message);
+        node.putNull("lastSent");
+        return node.toString();
+    }
+
+    /** Семантическое сравнение JSON: jsonb канонизирует текст
+     *  (переупорядочивает ключи, убирает пробелы), поэтому строки
+     *  сравнивать нельзя — сравниваем структуру. */
+    private static void assertSameJson(String expected, String actual) {
+        try {
+            assertEquals(MAPPER.readTree(expected), MAPPER.readTree(actual),
+                    "JSON расписания исказился при хранении в JSONB");
+        } catch (Exception e) {
+            fail("Не удалось разобрать JSON: " + e.getMessage());
         }
     }
 
-    // ==================== ТЕСТЫ ЧТЕНИЯ ====================
-
+    /** findScheduleSettings для несуществующего пользователя — null. */
     @Test
     void testFindScheduleSettings_ReturnsNull_WhenUserDoesNotExist() {
-        // Пользователя вообще нет в таблице users
-        String result = repository.findScheduleSettings(TEST_PEER_ID_1);
-        assertNull(result, "Для несуществующего пользователя должно возвращаться null");
+        PgUserProgressRepository repo = new PgUserProgressRepository();
+        assertNull(repo.findScheduleSettings(newPeerId()));
     }
 
+    /** Пользователь есть (прогресс сохранён), расписания нет — null. */
     @Test
     void testFindScheduleSettings_ReturnsNull_WhenUserExistsButNoSchedule() {
-        // Создаём пользователя без расписания (через обычный save)
-        ru.studybot.model.UserProgress progress = new ru.studybot.model.UserProgress(TEST_PEER_ID_1);
-        progress.setBookId("test_book");
-        progress.setCurrentLessonNumber(1);
-        repository.save(progress);
-
-        // Расписание не задано — должно быть null
-        String result = repository.findScheduleSettings(TEST_PEER_ID_1);
-        assertNull(result, "Для пользователя без расписания должно возвращаться null");
+        PgUserProgressRepository repo = new PgUserProgressRepository();
+        long peerId = newPeerId();
+        repo.save(new UserProgress(peerId));
+        assertNull(repo.findScheduleSettings(peerId));
     }
 
-    // ==================== ТЕСТЫ СОХРАНЕНИЯ И ROUND-TRIP ====================
-
+    /** JSON сохраняется и читается без семантических потерь. */
     @Test
     void testSaveAndFindScheduleSettings_RoundTrip() {
-        // JSON, который мы сохраняем (типичный формат из команды /schedule)
-        String expectedJson = "{\"enabled\":true,\"time\":\"19:00\",\"days\":[\"MONDAY\",\"WEDNESDAY\"],"
-                + "\"message\":\"Пора заниматься!\",\"lastSent\":null}";
-
-        // Сохраняем
-        repository.saveScheduleSettings(TEST_PEER_ID_1, expectedJson);
-
-        // Читаем обратно
-        String actualJson = repository.findScheduleSettings(TEST_PEER_ID_1);
-
-        // Проверяем round-trip: JSON должен сохраниться без изменений
-        assertNotNull(actualJson, "После сохранения JSON не должен быть null");
-        assertEquals(expectedJson, actualJson, "JSON должен сохраниться и прочитаться без изменений");
+        PgUserProgressRepository repo = new PgUserProgressRepository();
+        long peerId = newPeerId();
+        String json = scheduleJson("19:00", "MONDAY");
+        repo.saveScheduleSettings(peerId, json);
+        assertSameJson(json, repo.findScheduleSettings(peerId));
     }
 
+    /** Upsert создаёт строку пользователя, если его ещё нет. */
     @Test
     void testSaveScheduleSettings_CreatesNewUser_WhenNotExists() {
-        // Пользователя нет в БД, но мы сохраняем расписание
-        String json = "{\"enabled\":true,\"time\":\"10:00\",\"days\":[\"FRIDAY\"],\"message\":\"test\",\"lastSent\":null}";
-
-        repository.saveScheduleSettings(TEST_PEER_ID_1, json);
-
-        // Должно сработать как INSERT (создание новой строки)
-        String result = repository.findScheduleSettings(TEST_PEER_ID_1);
-        assertNotNull(result);
-        assertEquals(json, result);
+        PgUserProgressRepository repo = new PgUserProgressRepository();
+        long peerId = newPeerId();
+        String json = scheduleJson("10:00", "FRIDAY");
+        assertNull(repo.findByPeerId(peerId), "перед сохранением пользователя быть не должно");
+        repo.saveScheduleSettings(peerId, json);
+        assertNotNull(repo.findByPeerId(peerId), "upsert должен создать строку пользователя");
+        assertSameJson(json, repo.findScheduleSettings(peerId));
     }
 
-    // ==================== ТЕСТЫ UPSERT ====================
-
+    /** Повторный save обновляет schedule_settings, не создавая дубль. */
     @Test
     void testSaveScheduleSettings_UpsertBehavior_UpdatesExisting() {
-        String json1 = "{\"enabled\":true,\"time\":\"10:00\",\"days\":[\"MONDAY\"],\"message\":\"test1\",\"lastSent\":null}";
-        String json2 = "{\"enabled\":false,\"time\":\"18:30\",\"days\":[\"TUESDAY\",\"THURSDAY\"],\"message\":\"test2\",\"lastSent\":\"2026-12-05\"}";
+        PgUserProgressRepository repo = new PgUserProgressRepository();
+        long peerId = newPeerId();
+        repo.saveScheduleSettings(peerId, scheduleJson("19:00", "MONDAY"));
+        String updated = scheduleJson("10:00", "MONDAY");
+        repo.saveScheduleSettings(peerId, updated);
 
-        // Первое сохранение (INSERT)
-        repository.saveScheduleSettings(TEST_PEER_ID_1, json1);
-        assertEquals(json1, repository.findScheduleSettings(TEST_PEER_ID_1));
-
-        // Второе сохранение того же пользователя (UPDATE через ON CONFLICT)
-        repository.saveScheduleSettings(TEST_PEER_ID_1, json2);
-
-        // Должен вернуться новый JSON, а не старый
-        String result = repository.findScheduleSettings(TEST_PEER_ID_1);
-        assertEquals(json2, result, "Upsert должен обновить schedule_settings, а не создать дубликат");
+        assertSameJson(updated, repo.findScheduleSettings(peerId));
+        long rows = repo.findAll().stream().filter(p -> p.getPeerId() == peerId).count();
+        assertEquals(1, rows, "upsert не должен плодить дубли пользователя");
     }
 
+    /** Сохранение расписания не затирает progress и текущую позицию.
+     *  bookId не задан намеренно: колонка current_book_id — внешний ключ
+     *  на books, «висячая» ссылка упала бы с FK-нарушением до всех проверок. */
     @Test
     void testSaveScheduleSettings_DoesNotOverwriteOtherFields() {
-        // Сначала создаём пользователя с полным прогрессом обучения
-        ru.studybot.model.UserProgress progress = new ru.studybot.model.UserProgress(TEST_PEER_ID_1);
-        progress.setBookId("java_in_action");
+        PgUserProgressRepository repo = new PgUserProgressRepository();
+        long peerId = newPeerId();
+
+        UserProgress progress = new UserProgress(peerId);
         progress.setCurrentLessonNumber(5);
-        progress.setStatus(ru.studybot.model.UserProgress.Status.STUDYING);
-        repository.save(progress);
+        progress.setStatus(UserProgress.Status.STUDYING);
+        progress.incrementAttempts();
+        repo.save(progress);
 
-        // Теперь сохраняем расписание (через отдельный метод)
-        String scheduleJson = "{\"enabled\":true,\"time\":\"19:00\",\"days\":[\"MONDAY\"],\"message\":\"test\",\"lastSent\":null}";
-        repository.saveScheduleSettings(TEST_PEER_ID_1, scheduleJson);
+        repo.saveScheduleSettings(peerId, scheduleJson("19:00", "MONDAY"));
 
-        // Проверяем, что прогресс обучения НЕ затёрся
-        ru.studybot.model.UserProgress loaded = repository.findByPeerId(TEST_PEER_ID_1);
-        assertNotNull(loaded);
-        assertEquals("java_in_action", loaded.getBookId(), "current_book_id не должен измениться");
-        assertEquals(5, loaded.getCurrentLessonNumber(), "current_lesson не должен измениться");
-        assertEquals(ru.studybot.model.UserProgress.Status.STUDYING, loaded.getStatus(), "status не должен измениться");
-
-        // И расписание при этом сохранилось
-        assertEquals(scheduleJson, repository.findScheduleSettings(TEST_PEER_ID_1));
+        UserProgress restored = repo.findByPeerId(peerId);
+        assertNotNull(restored);
+        assertEquals(5, restored.getCurrentLessonNumber(), "current_lesson затёрт расписанием");
+        assertEquals(UserProgress.Status.STUDYING, restored.getStatus(), "progress затёрт расписанием");
+        assertEquals(1, restored.getAttemptsForLesson(5), "счётчик попыток потерялся");
+        assertSameJson(scheduleJson("19:00", "MONDAY"), repo.findScheduleSettings(peerId));
     }
 
-    // ==================== ТЕСТЫ НЕСКОЛЬКИХ ПОЛЬЗОВАТЕЛЕЙ ====================
-
+    /** Расписания разных пользователей независимы. */
     @Test
     void testSaveScheduleSettings_MultipleUsers_Independent() {
-        String json1 = "{\"enabled\":true,\"time\":\"09:00\",\"days\":[\"MONDAY\"],\"message\":\"user1\",\"lastSent\":null}";
-        String json2 = "{\"enabled\":false,\"time\":\"20:00\",\"days\":[\"FRIDAY\"],\"message\":\"user2\",\"lastSent\":\"2026-12-01\"}";
+        PgUserProgressRepository repo = new PgUserProgressRepository();
+        long peerA = newPeerId();
+        long peerB = newPeerId();
+        String jsonA = scheduleJson("09:00", "MONDAY");
+        String jsonB = scheduleJson("20:00", "FRIDAY");
 
-        repository.saveScheduleSettings(TEST_PEER_ID_1, json1);
-        repository.saveScheduleSettings(TEST_PEER_ID_2, json2);
+        repo.saveScheduleSettings(peerA, jsonA);
+        repo.saveScheduleSettings(peerB, jsonB);
 
-        // Каждый пользователь должен иметь своё независимое расписание
-        assertEquals(json1, repository.findScheduleSettings(TEST_PEER_ID_1));
-        assertEquals(json2, repository.findScheduleSettings(TEST_PEER_ID_2));
+        assertSameJson(jsonA, repo.findScheduleSettings(peerA));
+        assertSameJson(jsonB, repo.findScheduleSettings(peerB));
     }
 
-    // ==================== ТЕСТЫ ГРАНИЧНЫХ СЛУЧАЕВ ====================
-
+    /** Пустая строка — не валидный JSON: JSONB-колонка обязана её отвергнуть.
+     *  Это контракт схемы, а не дефект: команда /schedule сохраняет только
+     *  JSON, собранный Jackson'ом, пустая строка до базы не доходит. */
     @Test
     void testSaveScheduleSettings_EmptyJson() {
-        // Пустая строка — допустимый случай (например, сброс настроек)
-        repository.saveScheduleSettings(TEST_PEER_ID_1, "");
-
-        String result = repository.findScheduleSettings(TEST_PEER_ID_1);
-        assertEquals("", result, "Пустая строка должна сохраниться как есть");
+        PgUserProgressRepository repo = new PgUserProgressRepository();
+        long peerId = newPeerId();
+        assertThrows(IllegalStateException.class,
+                () -> repo.saveScheduleSettings(peerId, ""),
+                "JSONB обязан отвергнуть пустую строку — это не валидный JSON");
     }
 
+    /** Большой JSON (сообщение ~100 КБ) сохраняется без потерь.
+     *  Кастомное сообщение идёт через scheduleJsonWithMessage: во время
+     *  варгс-вызова длинная строка не должна попадать на позицию дней. */
     @Test
     void testSaveScheduleSettings_LargeJson() {
-        // Большой JSON с множеством полей (проверка, что нет проблем с размером)
-        StringBuilder sb = new StringBuilder();
-        sb.append("{\"enabled\":true,\"time\":\"12:00\",\"days\":[");
-        for (int i = 0; i < 50; i++) {
-            sb.append("\"MONDAY\"");
-            if (i < 49) sb.append(",");
-        }
-        sb.append("],\"message\":\"").append("A".repeat(1000)).append("\",\"lastSent\":null}");
-        String largeJson = sb.toString();
-
-        repository.saveScheduleSettings(TEST_PEER_ID_1, largeJson);
-
-        String result = repository.findScheduleSettings(TEST_PEER_ID_1);
-        assertEquals(largeJson, result, "Большой JSON должен сохраниться без потерь");
+        PgUserProgressRepository repo = new PgUserProgressRepository();
+        long peerId = newPeerId();
+        String json = scheduleJsonWithMessage("12:00", "x".repeat(100_000), "MONDAY");
+        repo.saveScheduleSettings(peerId, json);
+        assertSameJson(json, repo.findScheduleSettings(peerId));
     }
 }

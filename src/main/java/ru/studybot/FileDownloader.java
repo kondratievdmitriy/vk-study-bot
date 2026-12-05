@@ -8,6 +8,7 @@ import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.time.Duration;
 import java.util.Map;
 import java.util.Set;
 
@@ -17,6 +18,10 @@ import java.util.Set;
  * Особенности:
  * - следует HTTP-редиректам (VK отдаёт ссылку на документ через 302 на CDN,
  *   без этой настройки файл скачивается пустым);
+ * - HttpClient один на всё приложение (создание клиента дорого, особенно
+ *   по сравнению с запросом);
+ * - поток тела ответа закрывается через try-with-resources — незакрытый
+ *   поток держит соединение и может исчерпать лимит;
  * - расширение временного файла определяется по Content-Type финального
  *   ответа, а при отсутствии — из URL.
  * </p>
@@ -32,17 +37,19 @@ public class FileDownloader {
             "application/msword", ".doc"
     );
 
-    public static Path downloadFile(String url) throws Exception {
-        HttpClient client = HttpClient.newBuilder()
-                .followRedirects(HttpClient.Redirect.NORMAL) // <-- ключевой фикс
-                .build();
+    /** Один клиент на всё приложение: редиректы + таймаут подключения. */
+    private static final HttpClient CLIENT = HttpClient.newBuilder()
+            .followRedirects(HttpClient.Redirect.NORMAL)
+            .connectTimeout(Duration.ofSeconds(15))
+            .build();
 
+    public static Path downloadFile(String url) throws Exception {
         HttpRequest request = HttpRequest.newBuilder()
                 .uri(URI.create(url))
                 .GET()
                 .build();
 
-        HttpResponse<InputStream> response = client.send(
+        HttpResponse<InputStream> response = CLIENT.send(
                 request,
                 HttpResponse.BodyHandlers.ofInputStream()
         );
@@ -54,7 +61,9 @@ public class FileDownloader {
         }
 
         Path tempFile = Files.createTempFile("vk_bot_doc_", ext);
-        Files.copy(response.body(), tempFile, StandardCopyOption.REPLACE_EXISTING);
+        try (InputStream in = response.body()) {
+            Files.copy(in, tempFile, StandardCopyOption.REPLACE_EXISTING);
+        }
         return tempFile;
     }
 
@@ -93,4 +102,3 @@ public class FileDownloader {
         return ext;
     }
 }
-
