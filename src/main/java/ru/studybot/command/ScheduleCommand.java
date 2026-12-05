@@ -60,13 +60,22 @@ public class ScheduleCommand implements Command {
             Map.entry("вс", "SUNDAY"), Map.entry("воскресенье", "SUNDAY")
     );
 
-    /** Обратный маппинг для показа пользователю: MONDAY → «пн». */
+    /**
+     * Обратный маппинг для показа пользователю: MONDAY → «пн».
+     * <p>
+     * Явная таблица, а не поиск по DAY_MAPPING: у каждого дня в DAY_MAPPING
+     * два ключа («пн» и «понедельник»), порядок обхода Map.ofEntries
+     * не гарантирован — наивный findFirst иногда показывал «понедельник»
+     * вместо «пн». Здесь соответствие детерминировано.
+     * </p>
+     */
+    private static final Map<String, String> DAY_TO_RUSSIAN = Map.of(
+            "MONDAY", "пн", "TUESDAY", "вт", "WEDNESDAY", "ср",
+            "THURSDAY", "чт", "FRIDAY", "пт", "SATURDAY", "сб", "SUNDAY", "вс"
+    );
+
     private static String toRussianDay(String dayConstant) {
-        return DAY_MAPPING.entrySet().stream()
-                .filter(e -> e.getValue().equals(dayConstant))
-                .map(Map.Entry::getKey)
-                .findFirst()
-                .orElse(dayConstant);
+        return DAY_TO_RUSSIAN.getOrDefault(dayConstant, dayConstant);
     }
 
     private static final String DEFAULT_REMINDER_MESSAGE =
