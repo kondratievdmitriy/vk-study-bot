@@ -39,4 +39,23 @@ public interface UserProgressRepository {
      * @return список всех записей прогресса
      */
     List<UserProgress> findAll();
+
+    // === НОВЫЕ МЕТОДЫ ДЛЯ ЗАДАЧИ 5 ===
+
+    /**
+     * Сохраняет настройки расписания напоминаний пользователя (JSON).
+     * Работает как upsert.
+     *
+     * @param peerId       идентификатор пользователя или беседы
+     * @param scheduleJson JSON-строка с настройками расписания
+     */
+    void saveScheduleSettings(long peerId, String scheduleJson);
+
+    /**
+     * Возвращает настройки расписания напоминаний пользователя.
+     *
+     * @param peerId идентификатор пользователя или беседы
+     * @return JSON-строка с настройками расписания, либо null
+     */
+    String findScheduleSettings(long peerId);
 }

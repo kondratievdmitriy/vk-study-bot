@@ -3,8 +3,6 @@ package ru.studybot.model;
 import java.util.HashMap;
 import java.util.Map;
 
-
-
 /**
  * Прогресс пользователя по книге.
  * <p>
@@ -36,6 +34,25 @@ public class UserProgress {
     private LessonScore.Status lastLessonStatus; // Статус последнего теста (от напарника)
     private final Map<Integer, Integer> attemptsPerLesson; // Сколько раз пытался пройти каждый урок
 
+    // === НОВОЕ ПОЛЕ ДЛЯ ЗАДАЧИ 5 ===
+    /**
+     * Настройки расписания напоминаний в формате JSON.
+     * <p>
+     * Хранится как строка, чтобы репозиторий мог напрямую мапить её в JSONB колонку БД,
+     * а команда /schedule могла валидировать и собирать этот JSON.
+     * Репозиторий не интерпретирует структуру JSON — это делает только команда /schedule
+     * и планировщик ReminderScheduler (согласно принципу разделения ответственности).
+     * </p>
+     * <p>
+     * Пример содержимого:
+     * <pre>
+     * {"enabled":true,"time":"19:00","days":["MONDAY","WEDNESDAY"],
+     *  "message":"Пора заниматься!","lastSent":"2026-11-27"}
+     * </pre>
+     * </p>
+     */
+    private String scheduleSettings;
+
     public UserProgress(long peerId) {
         this.peerId = peerId;
         this.currentLessonNumber = 1;
@@ -51,11 +68,23 @@ public class UserProgress {
     public LessonScore.Status getLastLessonStatus() { return lastLessonStatus; }
     public Map<Integer, Integer> getAttemptsPerLesson() { return attemptsPerLesson; }
 
+    /**
+     * Возвращает JSON-строку с настройками расписания.
+     * Может быть null, если пользователь никогда не настраивал расписание.
+     */
+    public String getScheduleSettings() { return scheduleSettings; }
+
     // --- Сеттеры ---
     public void setBookId(String bookId) { this.bookId = bookId; }
     public void setCurrentLessonNumber(int currentLessonNumber) { this.currentLessonNumber = currentLessonNumber; }
     public void setStatus(Status status) { this.status = status; }
     public void setLastLessonStatus(LessonScore.Status lastLessonStatus) { this.lastLessonStatus = lastLessonStatus; }
+
+    /**
+     * Устанавливает JSON-строку с настройками расписания.
+     * Вызывается репозиторием при чтении из БД или командой /schedule при сохранении.
+     */
+    public void setScheduleSettings(String scheduleSettings) { this.scheduleSettings = scheduleSettings; }
 
     /**
      * Увеличивает счётчик попыток для текущего урока.
@@ -101,6 +130,7 @@ public class UserProgress {
                 ", lesson=" + currentLessonNumber +
                 ", status=" + status +
                 ", lastTest=" + lastLessonStatus +
+                ", scheduleSettings='" + scheduleSettings + '\'' +
                 '}';
     }
 }

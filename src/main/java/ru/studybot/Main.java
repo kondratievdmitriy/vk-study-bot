@@ -8,6 +8,7 @@ import ru.studybot.command.HelpCommand;
 import ru.studybot.command.LearnCommand;
 import ru.studybot.command.NextCommand;
 import ru.studybot.command.QuizCommand;
+import ru.studybot.command.ScheduleCommand; // НОВЫЙ ИМПОРТ: команда расписания
 import ru.studybot.command.SubmitCommand;
 import ru.studybot.command.UploadCommand;
 import ru.studybot.platform.vk.VKPlatform;
@@ -20,6 +21,7 @@ import ru.studybot.repository.impl.InMemoryUserProgressRepository;
 import ru.studybot.repository.impl.PgBookRepository;
 import ru.studybot.repository.impl.PgLessonRepository;
 import ru.studybot.repository.impl.PgUserProgressRepository;
+import ru.studybot.scheduler.ReminderScheduler; // НОВЫЙ ИМПОРТ: планировщик
 
 /**
  * Точка входа в приложение (Entry Point).
@@ -64,9 +66,28 @@ public class Main {
         registry.register(new QuizCommand(bookRepo, lessonRepo));
         registry.register(new SubmitCommand(bookRepo, lessonRepo, progressRepo));
         registry.register(new NextCommand(bookRepo, lessonRepo, progressRepo));
+        
+        // === НОВОЕ ДЛЯ ЗАДАЧИ 5: Регистрация команды расписания ===
+        registry.register(new ScheduleCommand(progressRepo));
 
         Bot bot = new Bot(registry);
         VKPlatform platform = new VKPlatform(token, groupId, bot);
-        platform.start();
+        
+        // === НОВОЕ ДЛЯ ЗАДАЧИ 5: Инициализация и запуск планировщика ===
+        // Планировщик использует тот же progressRepo, поэтому корректно работает 
+        // и с PostgreSQL, и с in-memory (при db.enabled=false).
+        ReminderScheduler scheduler = new ReminderScheduler(progressRepo, platform);
+        scheduler.start();
+
+        // Добавляем ShutdownHook для корректного завершения работы при остановке бота (Ctrl+C).
+        // Это гарантирует, что фоновый поток планировщика будет остановлен и не оставит "висящих" процессов.
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            System.out.println("Завершение работы бота...");
+            scheduler.stop();
+            // Если в VKPlatform есть метод stop() или shutdown(), раскомментируй строку ниже:
+            // platform.stop(); 
+        }));
+
+        platform.start(); // Запуск Long Poll (блокирующий вызов)
     }
 }
