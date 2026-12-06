@@ -257,4 +257,21 @@ class ScheduleCommandTest {
         String result = execute("");
         assertTrue(result.contains("⏸ Выключено"));
     }
+    
+    /** Регрессия: время с одной цифрой часа («9:12») принимается
+     *  и нормализуется к «09:12» — планировщик читает время строгим HH:mm,
+     *  сохранение ненормализованной строки сломало бы разбор в нём. */
+    @Test
+    void oneDigitHourAcceptedAndNormalized() throws Exception {
+        assertTrue(execute("9:12 пн").contains("Расписание сохранено"));
+        assertEquals("09:12", savedJson().path("time").asText(),
+                "время должно нормализоваться к HH:mm для планировщика");
+    }
+
+    /** Минуты — всегда две цифры: «9:1» остаётся ошибкой. */
+    @Test
+    void oneDigitMinuteStillRejected() {
+        assertTrue(execute("9:1 пн").contains("Неверный формат времени"));
+    }
+
 }

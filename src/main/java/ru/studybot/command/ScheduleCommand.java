@@ -8,7 +8,9 @@ import ru.studybot.repository.UserProgressRepository;
 
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeFormatterBuilder;
 import java.time.format.DateTimeParseException;
+import java.time.temporal.ChronoField;
 import java.util.*;
 
 /**
@@ -39,6 +41,12 @@ import java.util.*;
  * <p>
  * ФИКС (разбор дней): дни принимаются и через запятую («пн,ср»), и через
  * пробел («пн ср») — раньше второй вариант молча терял все дни, кроме первого.
+ * </p>
+ * <p>
+ * ФИКС (время с одной цифрой часа): «9:12» принимается и нормализуется
+ * к «09:12». ofPattern("HH:mm") требует ровно две цифры, а планировщик
+ * разбирает время из JSON тем же строгим шаблоном — сохранённая как есть
+ * строка «9:12» сломала бы ему разбор, и напоминания замолчали бы без следов.
  * </p>
  */
 public class ScheduleCommand implements Command {
@@ -77,6 +85,19 @@ public class ScheduleCommand implements Command {
     private static String toRussianDay(String dayConstant) {
         return DAY_TO_RUSSIAN.getOrDefault(dayConstant, dayConstant);
     }
+
+    /** Гибкий разбор времени: час — 1–2 цифры, принимает «9:12» и «09:12».
+     *  ofPattern("HH:mm") требует ровно две цифры. */
+    private static final DateTimeFormatter TIME_PARSE = new DateTimeFormatterBuilder()
+            .appendValue(ChronoField.HOUR_OF_DAY)      // 1–2 цифры: и «9», и «09»
+            .appendLiteral(':')
+            .appendValue(ChronoField.MINUTE_OF_HOUR, 2)
+            .toFormatter();
+
+
+    /** Строгий формат хранения: планировщик разбирает время из JSON
+     *  именно им, поэтому в базу уходит только нормализованная строка. */
+    private static final DateTimeFormatter TIME_STORE = DateTimeFormatter.ofPattern("HH:mm");
 
     private static final String DEFAULT_REMINDER_MESSAGE =
             "Пора заниматься! Используйте /learn, чтобы продолжить.";
@@ -181,12 +202,16 @@ public class ScheduleCommand implements Command {
         // остальные токены склеиваются запятыми, «пн ср» → «пн,ср».
         String daysStr = String.join(",", Arrays.copyOfRange(parts, 1, parts.length));
 
-        // 1. Валидация времени (08:00–22:00 согласно п. 6 ТЗ)
+        // 1. Валидация времени (08:00–22:00 согласно п. 6 ТЗ).
+        // «9:12» принимается и сразу нормализуется к «09:12»: планировщик
+        // читает время из JSON строгим HH:mm, ненормализованная строка
+        // сломала бы ему разбор — напоминания замолчали бы без следов.
         try {
-            LocalTime time = LocalTime.parse(timeStr, DateTimeFormatter.ofPattern("HH:mm"));
+            LocalTime time = LocalTime.parse(timeStr, TIME_PARSE);
             if (time.isBefore(LocalTime.of(8, 0)) || time.isAfter(LocalTime.of(22, 0))) {
                 return "Время должно быть в диапазоне от 08:00 до 22:00.";
             }
+            timeStr = time.format(TIME_STORE);
         } catch (DateTimeParseException e) {
             return "Неверный формат времени. Используйте ЧЧ:ММ (например, 19:00).";
         }
