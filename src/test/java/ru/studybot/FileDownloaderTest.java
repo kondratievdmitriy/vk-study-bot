@@ -47,4 +47,3 @@ class FileDownloaderTest {
         assertNull(FileDownloader.extensionFromContentType("application/octet-stream"));
     }
 }
-

@@ -25,6 +25,14 @@ import static org.junit.jupiter.api.Assertions.*;
  *     <li>Переключение напоминаний через on/off без потери настроек.</li>
  * </ul>
  * </p>
+ * <p>
+ * <b>ФИКС интеграции:</b> в выводе команды дни показываются по-русски
+ * («пн», «ср») — это осознанное поведение ScheduleCommand (перевод
+ * DayOfWeek-констант для пользователя). Английские имена (MONDAY, WEDNESDAY)
+ * живут только в JSON в репозитории — их проверяем там же.
+ * Прежние ожидания result.contains("MONDAY") конфликтовали с этим
+ * поведением и падали при слиянии.
+ * </p>
  */
 class ScheduleCommandTest {
 
@@ -55,14 +63,19 @@ class ScheduleCommandTest {
     void testExecute_ShowSchedule_AfterSave() {
         // Сначала сохраняем
         command.execute(new MessageContext(TEST_PEER_ID, "19:00 пн,ср", null));
-        
+
         // Затем смотрим
         String result = command.execute(new MessageContext(TEST_PEER_ID, "", null));
 
         assertTrue(result.contains("✅ Включено"));
         assertTrue(result.contains("19:00"));
-        assertTrue(result.contains("MONDAY"));
-        assertTrue(result.contains("WEDNESDAY"));
+        // В выводе команды дни на русском (поведение ScheduleCommand)
+        assertTrue(result.contains("пн"));
+        assertTrue(result.contains("ср"));
+        // А в JSON репозитория — канонические константы DayOfWeek
+        String savedJson = repository.findScheduleSettings(TEST_PEER_ID);
+        assertTrue(savedJson.contains("MONDAY"));
+        assertTrue(savedJson.contains("WEDNESDAY"));
     }
 
     // ==================== ТЕСТЫ СОХРАНЕНИЯ РАСПИСАНИЯ ====================
@@ -73,8 +86,9 @@ class ScheduleCommandTest {
 
         assertTrue(result.contains("Расписание сохранено!"));
         assertTrue(result.contains("19:00"));
-        assertTrue(result.contains("MONDAY"));
-        assertTrue(result.contains("WEDNESDAY"));
+        // Вывод — по-русски; JSON — константами DayOfWeek
+        assertTrue(result.contains("пн"));
+        assertTrue(result.contains("ср"));
 
         // Проверяем, что JSON реально сохранился в репозитории
         String savedJson = repository.findScheduleSettings(TEST_PEER_ID);
@@ -87,11 +101,11 @@ class ScheduleCommandTest {
 
     @Test
     void testExecute_ParseAndSave_FullWeekDays() {
-        String result = command.execute(new MessageContext(TEST_PEER_ID, 
+        String result = command.execute(new MessageContext(TEST_PEER_ID,
                 "10:00 понедельник,вторник,среда,четверг,пятница,суббота,воскресенье", null));
 
         assertTrue(result.contains("Расписание сохранено!"));
-        
+
         String savedJson = repository.findScheduleSettings(TEST_PEER_ID);
         assertTrue(savedJson.contains("\"MONDAY\""));
         assertTrue(savedJson.contains("\"SUNDAY\""));
@@ -161,7 +175,7 @@ class ScheduleCommandTest {
         // Выключаем
         String result = command.execute(new MessageContext(TEST_PEER_ID, "off", null));
         assertEquals("Напоминания выключены.", result);
-        
+
         // Проверяем, что JSON обновлён
         String savedJson = repository.findScheduleSettings(TEST_PEER_ID);
         assertTrue(savedJson.contains("\"enabled\":false"));
@@ -179,7 +193,7 @@ class ScheduleCommandTest {
         // Включаем обратно
         String result = command.execute(new MessageContext(TEST_PEER_ID, "on", null));
         assertEquals("Напоминания включены!", result);
-        
+
         String savedJson = repository.findScheduleSettings(TEST_PEER_ID);
         assertTrue(savedJson.contains("\"enabled\":true"));
     }
@@ -214,7 +228,7 @@ class ScheduleCommandTest {
         // Второе расписание — должно перезаписать
         command.execute(new MessageContext(TEST_PEER_ID, "19:00 вт,ср", null));
         String savedJson = repository.findScheduleSettings(TEST_PEER_ID);
-        
+
         assertTrue(savedJson.contains("\"time\":\"19:00\""));
         assertTrue(savedJson.contains("\"TUESDAY\""));
         assertTrue(savedJson.contains("\"WEDNESDAY\""));

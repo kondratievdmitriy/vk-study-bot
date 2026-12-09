@@ -51,16 +51,23 @@ public class PgUserProgressRepository implements UserProgressRepository {
 
     // ==================== ЗАДАЧА 5: Расписание напоминаний ====================
 
+    // ==================== ЗАДАЧА 5: Расписание напоминаний ====================
+
     /**
      * Upsert для настроек расписания.
      * Если пользователя нет — создаст строку. Если есть — обновит ТОЛЬКО schedule_settings.
+     * ФИКС интеграции: параметр явно приводится к jsonb (?::jsonb) — PostgreSQL
+     * не делает неявного приведения varchar → jsonb, без приведения INSERT падает
+     * с «column "schedule_settings" is of type jsonb but expression is of type character varying».
+     * Тот же приём уже используется в SAVE_SQL для колонки progress.
      */
     private static final String SAVE_SCHEDULE_SQL = """
             INSERT INTO users (vk_id, schedule_settings)
-            VALUES (?, ?)
+            VALUES (?, ?::jsonb)
             ON CONFLICT (vk_id) DO UPDATE
             SET schedule_settings = EXCLUDED.schedule_settings
             """;
+
 
     private static final String FIND_SCHEDULE_SQL = """
             SELECT schedule_settings FROM users WHERE vk_id = ?

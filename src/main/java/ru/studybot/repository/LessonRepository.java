@@ -17,5 +17,3 @@ public interface LessonRepository {
     /** Удаляет все уроки книги (используется при повторной загрузке материала). */
     void deleteByBookId(String bookId);
 }
-
-

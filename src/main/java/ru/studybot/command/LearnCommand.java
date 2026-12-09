@@ -6,7 +6,11 @@ import ru.studybot.model.UserProgress;
 import ru.studybot.repository.BookRepository;
 import ru.studybot.repository.LessonRepository;
 import ru.studybot.repository.UserProgressRepository;
+import ru.studybot.repository.impl.InMemoryUserStatsRepository;
+import ru.studybot.stats.AdaptiveLearningService;
+import ru.studybot.stats.StatsService;
 
+import java.time.Clock;
 import java.util.List;
 
 /**
@@ -15,17 +19,33 @@ import java.util.List;
  * Реализует Задачу 3, пункт 1: "Реализовать выдачу пользователю текущего блока-урока".
  * Управляет стартом новой книги и продолжением изучения текущей.
  * </p>
+ * <p>
+ * АДАПТАЦИЯ (Задача 6): если урок слабый по статистике, /learn помечает это
+ * в выдаче — пользователь видит, что блок стоит перечитать перед тестом.
+ * </p>
  */
 public class LearnCommand implements Command {
 
     private final BookRepository bookRepo;
     private final LessonRepository lessonRepo;
     private final UserProgressRepository progressRepo;
+    private final AdaptiveLearningService adaptive;
 
+    /** Совместимый конструктор: адаптация на пустой статистике (не активна). */
     public LearnCommand(BookRepository bookRepo, LessonRepository lessonRepo, UserProgressRepository progressRepo) {
+        this(bookRepo, lessonRepo, progressRepo,
+                new AdaptiveLearningService(
+                        new StatsService(new InMemoryUserStatsRepository(), Clock.systemDefaultZone()),
+                        new InMemoryUserStatsRepository(),
+                        Clock.systemDefaultZone()));
+    }
+
+    public LearnCommand(BookRepository bookRepo, LessonRepository lessonRepo,
+                        UserProgressRepository progressRepo, AdaptiveLearningService adaptive) {
         this.bookRepo = bookRepo;
         this.lessonRepo = lessonRepo;
         this.progressRepo = progressRepo;
+        this.adaptive = adaptive;
     }
 
     @Override
@@ -118,6 +138,12 @@ public class LearnCommand implements Command {
         sb.append(currentLesson.getContent()).append("\n\n");
         sb.append("────────────────────\n");
         sb.append("💡 Изучите материал. Когда будете готовы проверить знания, напишите: /quiz");
+
+        // АДАПТАЦИЯ: предупреждение о слабом уроке
+        if (adaptive.isWeakLesson(progress.getPeerId(), progress.getBookId(),
+                currentLesson.getLessonNumber())) {
+            sb.append("\n⚠️ Статистика показывает, что этот урок у вас слабый — перечитайте его внимательнее.");
+        }
         
         return sb.toString();
     }

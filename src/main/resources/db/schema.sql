@@ -40,3 +40,25 @@ CREATE TABLE IF NOT EXISTS users (
  schedule_settings JSONB,
  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- ============================================================
+-- Задача 6: журнал ответов пользователя (по одному ряду на ответ).
+-- Добавлено при интеграции: в принятой от разработчика 2 версии
+-- схемы таблица отсутствовала, из-за чего PgUserStatsRepositoryTest
+-- падал на чистке (DELETE FROM answer_log).
+-- ============================================================
+CREATE TABLE IF NOT EXISTS answer_log (
+ id BIGSERIAL PRIMARY KEY,
+ vk_id BIGINT NOT NULL,
+ book_id TEXT NOT NULL,
+ lesson_number INT NOT NULL,
+ question_index INT NOT NULL,
+ is_correct BOOLEAN NOT NULL,
+ answered_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+-- vk_id в users объявлен UNIQUE — внешний разрешён по п. 4.2 ТЗ
+ALTER TABLE answer_log DROP CONSTRAINT IF EXISTS fk_answer_log_user;
+ALTER TABLE answer_log ADD CONSTRAINT fk_answer_log_user
+ FOREIGN KEY (vk_id) REFERENCES users(vk_id);
+CREATE INDEX IF NOT EXISTS idx_answer_log_user
+ ON answer_log (vk_id, book_id, lesson_number);

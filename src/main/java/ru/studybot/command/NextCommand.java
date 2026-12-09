@@ -7,7 +7,11 @@ import ru.studybot.model.UserProgress;
 import ru.studybot.repository.BookRepository;
 import ru.studybot.repository.LessonRepository;
 import ru.studybot.repository.UserProgressRepository;
+import ru.studybot.repository.impl.InMemoryUserStatsRepository;
+import ru.studybot.stats.AdaptiveLearningService;
+import ru.studybot.stats.StatsService;
 
+import java.time.Clock;
 import java.util.List;
 
 /**
@@ -20,17 +24,34 @@ import java.util.List;
  * Статус последнего теста ({@code lastLessonStatus}) записывается в
  * {@link UserProgress} командой /submit после оценки ответов.
  * </p>
+ * <p>
+ * АДАПТАЦИЯ (Задача 6, п. 8 ТЗ): слабый урок по статистике (weakLessons)
+ * повторяется до порога — /next не пропускает его, а выдаёт блок снова.
+ * Как только накопленная точность урока поднимется до порога, переход откроется.
+ * </p>
  */
 public class NextCommand implements Command {
 
     private final BookRepository bookRepo;
     private final LessonRepository lessonRepo;
     private final UserProgressRepository progressRepo;
+    private final AdaptiveLearningService adaptive;
 
+    /** Совместимый конструктор: адаптация на пустой статистике (не активна). */
     public NextCommand(BookRepository bookRepo, LessonRepository lessonRepo, UserProgressRepository progressRepo) {
+        this(bookRepo, lessonRepo, progressRepo,
+                new AdaptiveLearningService(
+                        new StatsService(new InMemoryUserStatsRepository(), Clock.systemDefaultZone()),
+                        new InMemoryUserStatsRepository(),
+                        Clock.systemDefaultZone()));
+    }
+
+    public NextCommand(BookRepository bookRepo, LessonRepository lessonRepo,
+                       UserProgressRepository progressRepo, AdaptiveLearningService adaptive) {
         this.bookRepo = bookRepo;
         this.lessonRepo = lessonRepo;
         this.progressRepo = progressRepo;
+        this.adaptive = adaptive;
     }
 
     @Override
@@ -45,7 +66,8 @@ public class NextCommand implements Command {
 
     @Override
     public String getDetailedHelp() {
-        return "/next — перейти к следующему уроку. Доступно только после успешного прохождения теста текущего урока (/quiz и /submit).";
+        return "/next — перейти к следующему уроку. Доступно только после успешного прохождения теста текущего урока (/quiz и /submit).\n"
+                + "Если статистика показывает, что урок усвоен слабо, — /next вернёт вас к его повторению.";
     }
 
     @Override
@@ -80,12 +102,33 @@ public class NextCommand implements Command {
                    "Используйте /learn, чтобы вернуться к уроку, или /quiz, чтобы пройти тест заново.";
         }
 
-        // Если PASSED или CONDITIONALLY_PASSED — переходим дальше
+        // Если PASSED или CONDITIONALLY_PASSED — формально переход разрешён.
         // (разбор ошибок уже показан в /submit при условном зачёте)
 
-        // 4. ПОИСК СЛЕДУЮЩЕГО УРОКА
-        int nextLessonNumber = progress.getCurrentLessonNumber() + 1;
+        // 4. ПОИСК СЛЕДУЮЩЕГО УРОКА С УЧЁТОМ СТАТИСТИКИ
         List<Lesson> lessons = lessonRepo.findByBookId(progress.getBookId());
+        int nextLessonNumber = adaptive.nextLessonNumber(
+                peerId, progress.getBookId(), progress.getCurrentLessonNumber());
+
+        if (nextLessonNumber == progress.getCurrentLessonNumber()) {
+            // Слабый урок — повторение до порога (п. 8 ТЗ)
+            progress.markAsRepeating();
+            progressRepo.save(progress);
+
+            Lesson repeatLesson = lessons.stream()
+                    .filter(l -> l.getLessonNumber() == nextLessonNumber)
+                    .findFirst()
+                    .orElse(null);
+
+            if (repeatLesson == null) {
+                progress.markAsDone();
+                progressRepo.save(progress);
+                return "🎉 Поздравляем! Вы успешно завершили изучение книги!\n" +
+                       "Начните новую: /learn <название книги>.";
+            }
+
+            return formatRepeat(repeatLesson, progress);
+        }
 
         Lesson nextLesson = lessons.stream()
                 .filter(l -> l.getLessonNumber() == nextLessonNumber)
@@ -97,7 +140,6 @@ public class NextCommand implements Command {
             // Уроков больше нет — книга пройдена
             progress.markAsDone();
             progressRepo.save(progress);
-            // ФИКС: раньше здесь обещалась команда /status, которой не существует
             return "🎉 Поздравляем! Вы успешно завершили изучение книги!\n" +
                    "Начните новую: /learn <название книги>.";
         }
@@ -132,6 +174,30 @@ public class NextCommand implements Command {
         sb.append(lesson.getContent()).append("\n\n");
         sb.append("────────────────────\n");
         sb.append("💡 Изучите материал. Когда будете готовы, напишите /quiz");
+
+        return sb.toString();
+    }
+
+    /** Форматирует вывод повторения слабого урока. */
+    private String formatRepeat(Lesson lesson, UserProgress progress) {
+        String bookTitle = "книги";
+        for (Book b : bookRepo.findAll()) {
+            if (b.getId().equals(progress.getBookId())) {
+                bookTitle = "\"" + b.getTitle() + "\"";
+                break;
+            }
+        }
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("🔁 Тест сдан, но статистика показывает, что урок усвоен слабо.\n");
+        sb.append("Он повторяется до порога — переход откроется, когда точность подтянется.\n\n");
+        sb.append("📚 Книга: ").append(bookTitle).append("\n");
+        sb.append("📖 Урок ").append(lesson.getLessonNumber())
+          .append(": «").append(lesson.getTopic()).append("»\n\n");
+        sb.append(lesson.getContent()).append("\n\n");
+        sb.append("────────────────────\n");
+        sb.append("💡 Перечитайте материал и пройдите тест снова: /quiz");
+        sb.append("\n🔍 Полный обзор слабых мест: /stats");
 
         return sb.toString();
     }

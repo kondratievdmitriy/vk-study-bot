@@ -7,7 +7,9 @@ import ru.studybot.quiz.QuestionCodec;
 import ru.studybot.quiz.QuestionGenerator;
 import ru.studybot.repository.BookRepository;
 import ru.studybot.repository.LessonRepository;
+import ru.studybot.stats.AdaptiveQuizService;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -17,21 +19,39 @@ import java.util.List;
  * поэтому повторный вызов показывает тот же тест.
  * Формат ответов — см. SubmitCommand: /submit <книга> <урок> | <ответы через ;>
  * </p>
+ * <p>
+ * АДАПТАЦИЯ (Задача 6, п. 8 ТЗ): при активном AdaptiveQuizService состав теста
+ * выбирается из пула по статистике пользователя — слабый урок показывает
+ * только базовые вопросы. Номера вопросов — оригинальные (из пула), поэтому
+ * вывод /quiz и разбор ошибок в /submit согласованы.
+ * </p>
  */
 public class QuizCommand implements Command {
 
     private final BookRepository bookRepo;
     private final LessonRepository lessonRepo;
     private final QuestionGenerator generator;
+    /** null — адаптация отключена (совместимость прежних конструкторов и тестов). */
+    private final AdaptiveQuizService adaptiveQuiz;
 
     public QuizCommand(BookRepository bookRepo, LessonRepository lessonRepo) {
         this(bookRepo, lessonRepo, new QuestionGenerator());
     }
 
     public QuizCommand(BookRepository bookRepo, LessonRepository lessonRepo, QuestionGenerator generator) {
+        this(bookRepo, lessonRepo, generator, null);
+    }
+
+    public QuizCommand(BookRepository bookRepo, LessonRepository lessonRepo, AdaptiveQuizService adaptiveQuiz) {
+        this(bookRepo, lessonRepo, new QuestionGenerator(), adaptiveQuiz);
+    }
+
+    public QuizCommand(BookRepository bookRepo, LessonRepository lessonRepo,
+                       QuestionGenerator generator, AdaptiveQuizService adaptiveQuiz) {
         this.bookRepo = bookRepo;
         this.lessonRepo = lessonRepo;
         this.generator = generator;
+        this.adaptiveQuiz = adaptiveQuiz;
     }
 
     @Override
@@ -68,18 +88,33 @@ public class QuizCommand implements Command {
             return "❌ Урок №" + titleAndNumber[1] + " не найден в книге \"" + book.getTitle() + "\".";
         }
 
-        List<Question> questions = QuestionCodec.fromJson(lesson.getQuestions());
-        if (questions.isEmpty()) {
-            questions = generator.generate(lesson, lessonRepo.findByBookId(book.getId()));
-            if (questions.isEmpty()) {
+        List<Question> pool = QuestionCodec.fromJson(lesson.getQuestions());
+        if (pool.isEmpty()) {
+            pool = generator.generate(lesson, lessonRepo.findByBookId(book.getId()));
+            if (pool.isEmpty()) {
                 return "⚠️ По этому уроку не удалось составить вопросы. "
                         + "Генератор ищет определения вида «X — это Y» — возможно, в тексте их нет.";
 
             }
-            lesson.setQuestions(QuestionCodec.toJson(questions));
+            lesson.setQuestions(QuestionCodec.toJson(pool));
             lessonRepo.save(lesson); // upsert: обновляем урок с сохранёнными вопросами
         }
-        return formatQuiz(lesson, questions);
+
+        // АДАПТАЦИЯ: выбор состава теста под пользователя (из того же пула,
+        // что оценит /submit — сервис и статистика общие)
+        List<Question> shown = pool;
+        boolean simplified = false;
+        if (adaptiveQuiz != null) {
+            List<Integer> indices = adaptiveQuiz.selectQuestionIndices(
+                    context.peerId(), book.getId(), lesson.getLessonNumber(), pool);
+            shown = new ArrayList<>();
+            for (int i : indices) {
+                shown.add(pool.get(i));
+            }
+            simplified = shown.size() < pool.size();
+        }
+
+        return formatQuiz(lesson, shown, simplified);
     }
 
     private Lesson findLesson(String bookId, int lessonNumber) {
@@ -104,10 +139,14 @@ public class QuizCommand implements Command {
         return new String[]{title.toString(), last};
     }
 
-    private String formatQuiz(Lesson lesson, List<Question> questions) {
+    private String formatQuiz(Lesson lesson, List<Question> questions, boolean simplified) {
         StringBuilder sb = new StringBuilder();
         sb.append("📋 Тест по уроку ").append(lesson.getLessonNumber())
                 .append(": «").append(lesson.getTopic()).append("»\n\n");
+        if (simplified) {
+            sb.append("🧩 Состав теста адаптирован под ваш прогресс: вопросы «на понимание» ")
+              .append("скрыты, пока точность урока ниже порога.\n\n");
+        }
         for (Question q : questions) {
             sb.append(q.getQuestionNumber()).append(". ").append(q.getText()).append("\n");
             for (int i = 0; i < q.getOptions().size(); i++) {

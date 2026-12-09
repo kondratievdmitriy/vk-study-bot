@@ -35,6 +35,11 @@ import java.util.OptionalDouble;
  *     <li>Нет ответов по книге — сообщение "пока нет статистики".</li>
  * </ul>
  * </p>
+ * <p>
+ * <b>ФИКС интеграции:</b> {@code getName()} возвращает "stats" без слеша —
+ * {@code Bot.processMessage} срезает "/" ДО поиска в реестре, и имя со слешем
+ * делало команду недостижимой (та же ловушка, что была у /schedule).
+ * </p>
  */
 public class StatsCommand implements Command {
 
@@ -55,7 +60,7 @@ public class StatsCommand implements Command {
 
     @Override
     public String getName() {
-        return "/stats";
+        return "stats"; // без слеша: слеш срезается в Bot до поиска в реестре
     }
 
     @Override
