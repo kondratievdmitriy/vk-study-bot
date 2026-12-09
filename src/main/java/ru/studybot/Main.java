@@ -23,6 +23,8 @@ import ru.studybot.repository.impl.PgLessonRepository;
 import ru.studybot.repository.impl.PgUserProgressRepository;
 import ru.studybot.scheduler.ReminderScheduler;
 
+import java.time.Clock;
+
 /**
  * Точка входа в приложение (Entry Point).
  */
@@ -73,7 +75,9 @@ public class Main {
 
         // Планировщик использует тот же progressRepo, поэтому корректно работает
         // и с PostgreSQL, и с in-memory (при db.enabled=false).
-        ReminderScheduler scheduler = new ReminderScheduler(progressRepo, platform);
+        // Clock: системные часы в продакшене; тесты передают Clock.fixed(...) —
+        // это позволяет проверять день и время напоминания без ожидания.
+        ReminderScheduler scheduler = new ReminderScheduler(progressRepo, platform, Clock.systemDefaultZone());
         scheduler.start();
 
         // ShutdownHook: корректная остановка планировщика при Ctrl+C.
