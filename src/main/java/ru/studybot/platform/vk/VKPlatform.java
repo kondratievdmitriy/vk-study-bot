@@ -15,6 +15,8 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -31,6 +33,16 @@ import java.util.logging.Logger;
  * раздувает URL до десятков килобайт, и сервер VK разрывает соединение
  * (EOF reached while reading). Дополнительно текст нарезается на куски
  * в пределах лимита VK на длину сообщения (4096 символов).
+ * </p>
+ * <p>
+ * ФИКС (потеря сообщений при сетевом сбое): при ошибке опроса (таймаут,
+ * разрыв соединения) цикл НЕ запрашивает новый Long Poll сервер, а
+ * повторяет запрос с прежним ts. ts — указатель «до какого события всё
+ * прочитано»: с прежним ts VK переотдаёт события, накопившиеся за время
+ * простоя. Старый код вызывал initLongPollServer() с новым ts, и все
+ * сообщения, пришедшие во время простоя, терялись безвозвратно.
+ * Полная переинициализация (новый key и ts) выполняется только по
+ * failed=2/3 внутри pollEvents — когда ключ действительно истёк.
  * </p>
  */
 public class VKPlatform implements Platform {
@@ -71,14 +83,17 @@ public class VKPlatform implements Platform {
             try {
                 pollEvents();
             } catch (Exception e) {
-                LOG.log(Level.WARNING, "Ошибка при опросе Long Poll, переподключение...", e);
+                LOG.log(Level.WARNING, "Ошибка при опросе Long Poll, повтор с прежним ts...", e);
                 try {
                     Thread.sleep(1000);
                 } catch (InterruptedException ie) {
                     Thread.currentThread().interrupt();
                     return;
                 }
-                initLongPollServer();
+                // ФИКС: не запрашиваем новый Long Poll сервер. key живёт порядка суток,
+                // ts хранится в поле класса — VK переотдаст события, накопившиеся
+                // за время простоя, при следующем опросе с прежним ts.
+                // Переинициализация происходит только по failed=2/3 в pollEvents.
             }
         }
     }
@@ -158,6 +173,11 @@ public class VKPlatform implements Platform {
         }
     }
 
+    /** Пул потоков обработки сообщений: каждое сообщение обрабатывается
+     *  в своей задаче, медленный /upload одного пользователя не задерживает
+     *  остальных. JDBC-соединения выдаёт пул HikariCP — по одному на поток. */
+    private final ExecutorService messagePool = Executors.newFixedThreadPool(4);
+
     private void pollEvents() throws Exception {
         String url = lpServer
                 + "?act=a_check"
@@ -176,8 +196,11 @@ public class VKPlatform implements Platform {
             int failed = root.path("failed").asInt();
             LOG.warning("Long Poll ошибка: code=" + failed);
             if (failed == 1) {
+                // История событий частично истекла: обновляем ts и продолжаем.
+                // Часть событий могла быть потеряна на стороне VK — это неустранимо.
                 lpTs = root.path("ts").asText();
             } else {
+                // failed=2/3: ключ истёк — нужна полная переинициализация.
                 initLongPollServer();
             }
             return;
@@ -211,9 +234,30 @@ public class VKPlatform implements Platform {
                 }
 
                 LOG.info("Получено сообщение от " + peerId + ": " + text);
-                String reply = bot.processMessage(text, peerId, attachmentUrls);
-                sendMessage(peerId, reply);
+                dispatchMessage(peerId, text, attachmentUrls);
             }
         }
+    }
+
+    /** Обрабатывает сообщение в отдельном потоке пула. Цикл опроса Long Poll
+     *  не блокируется на обработке и мгновенно возвращается к опросу VK. */
+    private void dispatchMessage(long peerId, String text, List<String> attachments) {
+        messagePool.submit(() -> {
+            long started = System.nanoTime();
+            try {
+                String reply = bot.processMessage(text, peerId, attachments);
+                sendMessage(peerId, reply);
+            } catch (Exception e) {
+                LOG.log(Level.WARNING, "Ошибка обработки сообщения от " + peerId, e);
+                try {
+                    sendMessage(peerId, "⚠️ Произошла ошибка при обработке сообщения. Попробуйте ещё раз.");
+                } catch (Exception sendError) {
+                    LOG.log(Level.WARNING, "Не удалось отправить сообщение об ошибке пользователю " + peerId, sendError);
+                }
+            } finally {
+                long ms = (System.nanoTime() - started) / 1_000_000;
+                LOG.info("Сообщение от " + peerId + " обработано за " + ms + " мс");
+            }
+        });
     }
 }
