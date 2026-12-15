@@ -1,178 +1,111 @@
 package ru.studybot.command;
 
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import ru.studybot.model.AnswerEvent;
 import ru.studybot.model.Book;
 import ru.studybot.model.UserProgress;
 import ru.studybot.repository.BookRepository;
 import ru.studybot.repository.UserProgressRepository;
 import ru.studybot.repository.UserStatsRepository;
+import ru.studybot.repository.impl.InMemoryBookRepository;
+import ru.studybot.repository.impl.InMemoryUserProgressRepository;
+import ru.studybot.repository.impl.InMemoryUserStatsRepository;
 import ru.studybot.stats.StatsService;
 
-import java.util.List;
-import java.util.Map;
-import java.util.OptionalDouble;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneId;
+
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Команда просмотра статистики усвоения материала (Задача 6, п. 7 ТЗ).
+ * Модульные тесты для {@link StatsCommand} (ТЗ п. 9.1).
  * <p>
- * <b>Форматы вызова:</b>
- * <ul>
- *     <li>{@code /stats} — статистика по текущей книге пользователя.</li>
- *     <li>{@code /stats НазваниеКниги} — статистика по указанной книге.</li>
- * </ul>
- * </p>
- * <p>
- * <b>Вывод:</b>
- * <ul>
- *     <li>Таблица "урок → попытки, точность%" по всем урокам, по которым есть ответы.</li>
- *     <li>Блок "Слабые места" со списком уроков и подсказкой "напишите /learn, чтобы повторить урок N".</li>
- * </ul>
- * </p>
- * <p>
- * <b>Обработка ошибок:</b>
- * <ul>
- *     <li>Нет текущей книги и не указано название — понятная подсказка.</li>
- *     <li>Книга не найдена по названию — понятное сообщение.</li>
- *     <li>Нет ответов по книге — сообщение "пока нет статистики".</li>
- * </ul>
- * </p>
- * <p>
- * <b>ФИКС интеграции:</b> {@code getName()} возвращает "stats" без слеша —
- * {@code Bot.processMessage} срезает "/" ДО поиска в реестре, и имя со слешем
- * делало команду недостижимой (та же ловушка, что была у /schedule).
+ * Проверяет обработку отсутствия книги, пустой статистики, вывод слабых мест
+ * и регрессию имени команды без слеша.
  * </p>
  */
-public class StatsCommandTest implements Command {
+class StatsCommandTest {
 
-    private final UserStatsRepository statsRepository;
-    private final UserProgressRepository progressRepository;
-    private final BookRepository bookRepository;
-    private final StatsService statsService;
+    private static final long PEER = 800_000_020L;
+    private static final String BOOK_TITLE = "Java для начинающих";
 
-    public StatsCommandTest(UserStatsRepository statsRepository,
-                        UserProgressRepository progressRepository,
-                        BookRepository bookRepository,
-                        StatsService statsService) {
-        this.statsRepository = statsRepository;
-        this.progressRepository = progressRepository;
-        this.bookRepository = bookRepository;
-        this.statsService = statsService;
+    private UserStatsRepository statsRepo;
+    private UserProgressRepository progressRepo;
+    private BookRepository bookRepo;
+    private StatsService statsService;
+    private StatsCommand command;
+    private String testBookId;
+
+    @BeforeEach
+    void setUp() {
+        statsRepo = new InMemoryUserStatsRepository();
+        progressRepo = new InMemoryUserProgressRepository();
+        bookRepo = new InMemoryBookRepository();
+        Clock fixedClock = Clock.fixed(Instant.parse("2026-12-08T10:00:00Z"), ZoneId.of("UTC"));
+        statsService = new StatsService(statsRepo, fixedClock);
+        command = new StatsCommand(statsRepo, progressRepo, bookRepo, statsService);
+
+        Book book = new Book(BOOK_TITLE);
+        book.setAuthor("Тест");
+        book.setTotalLessons(3);
+        bookRepo.save(book);
+        testBookId = book.getId();
     }
 
-    @Override
-    public String getName() {
-        return "stats"; // без слеша: слеш срезается в Bot до поиска в реестре
+    @Test
+    void testExecute_NoCurrentBook_ReturnsHint() {
+        String result = command.execute(new MessageContext(PEER, "", null));
+        assertTrue(result.contains("нет текущей книги"));
     }
 
-    @Override
-    public String getDescription() {
-        return "Посмотреть статистику усвоения материала и слабые места";
+    @Test
+    void testExecute_WithBookButNoAnswers_ReturnsNoStats() {
+        UserProgress progress = new UserProgress(PEER);
+        progress.setBookId(testBookId);
+        progressRepo.save(progress);
+
+        String result = command.execute(new MessageContext(PEER, "", null));
+        assertTrue(result.contains("пока нет статистики"));
+        assertTrue(result.contains(BOOK_TITLE));
     }
 
-    @Override
-    public String getDetailedHelp() {
-        return "Статистика усвоения материала:\n" +
-               "  /stats              - статистика по текущей книге\n" +
-               "  /stats Название     - статистика по указанной книге";
+    @Test
+    void testExecute_WithPartialStats_ShowsTableAndWeakPlaces() {
+        UserProgress progress = new UserProgress(PEER);
+        progress.setBookId(testBookId);
+        progressRepo.save(progress);
+
+        Instant now = Instant.parse("2026-12-08T10:00:00Z");
+        // Урок 1: 1/3 (33%) - слабый
+        statsRepo.recordAnswer(new AnswerEvent(PEER, testBookId, 1, 0, true, now));
+        statsRepo.recordAnswer(new AnswerEvent(PEER, testBookId, 1, 1, false, now));
+        statsRepo.recordAnswer(new AnswerEvent(PEER, testBookId, 1, 2, false, now));
+
+        String result = command.execute(new MessageContext(PEER, "", null));
+        assertTrue(result.contains(BOOK_TITLE));
+        assertTrue(result.contains("Урок 1"));
+        assertTrue(result.contains("33%") || result.contains("34%"));
+        assertTrue(result.contains("Слабые места") || result.contains("слаб"));
+        assertTrue(result.contains("/learn"));
     }
 
-    @Override
-    public String execute(MessageContext context) {
-        long peerId = context.peerId();
-        String args = context.args() != null ? context.args().trim() : "";
-
-        // Определяем bookId: либо из аргументов (по названию), либо из текущего прогресса
-        String bookId;
-        String bookTitle;
-
-        if (args.isEmpty()) {
-            // Берём текущую книгу пользователя
-            UserProgress progress = progressRepository.findByPeerId(peerId);
-            if (progress == null || progress.getBookId() == null || progress.getBookId().isBlank()) {
-                return "📚 У вас нет текущей книги. Начните обучение командой /learn или укажите название книги: /stats НазваниеКниги";
-            }
-            bookId = progress.getBookId();
-            // Находим книгу для получения названия через findAll() + фильтрацию
-            // В BookRepository нет метода findById, поэтому ищем по списку
-            Book book = findBookById(bookId);
-            bookTitle = (book != null) ? book.getTitle() : "Неизвестная книга";
-        } else {
-            // Ищем книгу по названию (точное совпадение, регистронезависимо)
-            Book foundBook = bookRepository.findByTitle(args);
-            // Если findByTitle не нашёл — пробуем поиск по всем книгам с equalsIgnoreCase
-            if (foundBook == null) {
-                foundBook = bookRepository.findAll().stream()
-                        .filter(b -> b.getTitle() != null && b.getTitle().equalsIgnoreCase(args))
-                        .findFirst()
-                        .orElse(null);
-            }
-            if (foundBook == null) {
-                return "📚 Книга \"" + args + "\" не найдена. Проверьте название и попробуйте снова.";
-            }
-            bookId = foundBook.getId(); // В Book геттер называется getId(), а не getBookId()
-            bookTitle = foundBook.getTitle();
-        }
-
-        // Получаем точность по урокам
-        Map<Integer, int[]> lessonMap = statsRepository.lessonAccuracy(peerId, bookId);
-
-        if (lessonMap.isEmpty()) {
-            return "📊 По книге \"" + bookTitle + "\" пока нет статистики. Пройдите уроки командой /learn, чтобы появились данные.";
-        }
-
-        // Формируем таблицу статистики
-        StringBuilder sb = new StringBuilder();
-        sb.append("📊 Статистика по книге: ").append(bookTitle).append("\n\n");
-
-        // Сортируем уроки по номеру для удобства чтения
-        lessonMap.entrySet().stream()
-                .sorted(Map.Entry.comparingByKey())
-                .forEach(entry -> {
-                    int lessonNumber = entry.getKey();
-                    int[] counts = entry.getValue();
-                    int correct = counts[0];
-                    int total = counts[1];
-                    double accuracy = (total > 0) ? (double) correct / total * 100 : 0;
-                    sb.append("  • Урок ").append(lessonNumber).append(": ")
-                            .append(total).append(" попыток, точность ")
-                            .append(String.format("%.0f", accuracy)).append("%\n");
-                });
-
-        // Находим слабые места
-        List<Integer> weakLessons = statsService.weakLessons(peerId, bookId);
-
-        if (!weakLessons.isEmpty()) {
-            sb.append("\n⚠️ Слабые места (стоит повторить):\n");
-            for (int lessonNumber : weakLessons) {
-                OptionalDouble accuracy = statsService.lessonAccuracy(peerId, bookId, lessonNumber);
-                String accStr = accuracy.isPresent()
-                        ? String.format("%.0f%%", accuracy.getAsDouble() * 100)
-                        : "—";
-                sb.append("  • Урок ").append(lessonNumber)
-                        .append(" (точность ").append(accStr).append(")\n");
-            }
-            sb.append("\n💡 Напишите /learn, чтобы повторить слабые уроки.");
-        } else {
-            sb.append("\n✅ Слабых мест не обнаружено. Отличная работа!");
-        }
-
-        return sb.toString();
+    @Test
+    void testExecute_UnknownBook_ReturnsNotFound() {
+        String result = command.execute(new MessageContext(PEER, "Несуществующая книга", null));
+        assertTrue(result.contains("не найдена"));
     }
 
-    /**
-     * Ищет книгу по ID через findAll() + фильтрацию.
-     * <p>
-     * В {@link BookRepository} нет метода {@code findById}, поэтому
-     * используем {@code findAll()} и стрим для поиска.
-     * Для учебного проекта с небольшим количеством книг это приемлемо.
-     * </p>
-     *
-     * @param bookId идентификатор книги
-     * @return найденная книга или null, если не найдена
-     */
-    private Book findBookById(String bookId) {
-        return bookRepository.findAll().stream()
-                .filter(b -> bookId.equals(b.getId())) // В Book геттер называется getId()
-                .findFirst()
-                .orElse(null);
+    @Test
+    void testCommandName_WithoutSlash() {
+        // Регрессия: имя команды в реестре должно быть без слеша, так как Bot его срезает
+        assertEquals("stats", command.getName(), "Имя команды должно быть без слеша");
+    }
+
+    @Test
+    void testCommandDescription_NotEmpty() {
+        assertNotNull(command.getDescription());
+        assertFalse(command.getDescription().isEmpty());
     }
 }

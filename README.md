@@ -392,7 +392,7 @@ MONDAY, TUESDAY…), `message` (текст напоминания), `lastSent` (
 #### 7.4 — Деплой (+1)
 
 - Собрать образ приложения (Dockerfile, multi-stage: Maven build + slim runtime) и docker-compose с PostgreSQL — единая точка запуска.
-- Автоматизировать сборку и выкладку: GitHub Actions собирает образ по push в основную ветку и (по кнопке `workflow_dispatch`) выкладывает на хостинг — платформу согласовать с преподавателем (варианты: Yandex Cloud Serverless, Fly.io, Railway).
+- Автоматизировать сборку и выкладку: GitHub Actions собирает образ по push в основную ветку и (по кнопке `workflow_dispatch`) выкладывает на хостинг — (варианты: Yandex Cloud Serverless, Fly.io, Railway).
 - Прописать в README инструкцию по развёртыванию: переменные окружения (`VK_TOKEN`, `TELEGRAM_TOKEN`, `DB_URL`, ...), команда запуска, проверка работоспособности.
 
 #### 7.5 — Техническая сложность: дуэли и марафон (+2)
