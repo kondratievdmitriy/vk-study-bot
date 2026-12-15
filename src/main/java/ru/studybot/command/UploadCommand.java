@@ -23,23 +23,32 @@ import java.util.logging.Logger;
  * 2. С текстом: /upload Название книги | Текст материала (первая «|» — разделитель).
  *    Текст разбивается на блоки-уроки.
  * </p>
+ * <p>
+ * Деление и сохранение выполняет {@link TextSplitterBookImportService} —
+ * тот же пайплайн, что использует /find для материалов из внешних источников.
+ * </p>
  */
 public class UploadCommand implements Command {
 
     private static final Logger LOG = Logger.getLogger(UploadCommand.class.getName());
 
-    private final BookRepository bookRepo;
+    private final BookImportService importService;
     private final LessonRepository lessonRepo;
-    private final TextSplitter splitter;
 
+    /** Основной конструктор (используется в Main). */
     public UploadCommand(BookRepository bookRepo, LessonRepository lessonRepo) {
-        this(bookRepo, lessonRepo, new TextSplitter());
+        this(new TextSplitterBookImportService(bookRepo, lessonRepo, new TextSplitter()), lessonRepo);
     }
 
+    /** Конструктор с явным сплиттером — для тестов. */
     public UploadCommand(BookRepository bookRepo, LessonRepository lessonRepo, TextSplitter splitter) {
-        this.bookRepo = bookRepo;
+        this(new TextSplitterBookImportService(bookRepo, lessonRepo, splitter), lessonRepo);
+    }
+
+    /** Конструктор с готовым сервисом импорта. */
+    public UploadCommand(BookImportService importService, LessonRepository lessonRepo) {
+        this.importService = importService;
         this.lessonRepo = lessonRepo;
-        this.splitter = splitter;
     }
 
     @Override
@@ -81,7 +90,7 @@ public class UploadCommand implements Command {
         } catch (IllegalArgumentException e) {
             return "❌ Ошибка: " + e.getMessage();
         } catch (Exception e) {
-            // ФИКС: реальная причина ошибки больше не глотается —
+            // Реальная причина ошибки больше не глотается —
             // без этого стектрейса любая ошибка (включая падение в сплиттере)
             // выглядела как «файл не читается»
             LOG.log(Level.WARNING, "Ошибка при обработке файла: " + fileUrl, e);
@@ -95,6 +104,7 @@ public class UploadCommand implements Command {
             return "⚠️ Использование: /upload <Название книги> | <Текст> "
                     + "или прикрепите файл (TXT, PDF, DOCX) к сообщению.";
         }
+        // split возвращает String[] — массив частей, разделённых первой «|»
         String[] parts = args.split("\\|", 2);
         if (parts.length < 2 || parts[1].isBlank()) {
             return "Ошибка: неверный формат. Используйте: Название книги | Текст (разделитель |)";
@@ -102,33 +112,20 @@ public class UploadCommand implements Command {
         return saveMaterial(parts[0].strip(), parts[1].strip());
     }
 
-    /** Общая логика: разбиение на уроки и сохранение в репозитории. */
+    /** Общая логика: деление на уроки через общий сервис и формирование ответа. */
     private String saveMaterial(String bookTitle, String text) {
-        Book existing = bookRepo.findByTitle(bookTitle);
-        Book book = existing != null ? existing : new Book(bookTitle);
-        if (existing == null) {
-            bookRepo.save(book);
-        }
-
-        List<Lesson> lessons = splitter.split(text, book.getId());
-        if (lessons.isEmpty()) {
+        Book book = importService.importText(bookTitle, text);
+        if (book == null) {
             return "Ошибка: не удалось извлечь текст материала.";
         }
-
-        // Повторная загрузка перезаписывает уроки книги, а не добавляет дубликаты.
-        // Старые уроки удаляются, новые нумеруются с 1.
-        lessonRepo.deleteByBookId(book.getId());
-        for (Lesson lesson : lessons) {
-            lessonRepo.save(lesson);
-        }
-        book.setTotalLessons(lessons.size());
-        bookRepo.save(book); // ФИКС: total_lessons в базе не обновлялся — save был только при первом /upload
-
+        // Уроки уже сохранены в importText — берём их для итогового сообщения
+        List<Lesson> lessons = lessonRepo.findByBookId(book.getId());
+        int first = lessons.get(0).getLessonNumber();
+        int last = lessons.get(lessons.size() - 1).getLessonNumber();
         return "Материал успешно загружен!\n"
                 + "Книга: " + bookTitle + "\n"
                 + "Уроков: " + lessons.size() + "\n"
-                + "Номера уроков: " + lessons.get(0).getLessonNumber()
-                + "–" + lessons.get(lessons.size() - 1).getLessonNumber();
+                + "Номера уроков: " + first + "–" + last;
     }
 
     /** Если пользователь не указал название книги — берём имя файла. */
