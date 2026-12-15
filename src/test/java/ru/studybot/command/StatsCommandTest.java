@@ -41,14 +41,14 @@ import java.util.OptionalDouble;
  * делало команду недостижимой (та же ловушка, что была у /schedule).
  * </p>
  */
-public class StatsCommand implements Command {
+public class StatsCommandTest implements Command {
 
     private final UserStatsRepository statsRepository;
     private final UserProgressRepository progressRepository;
     private final BookRepository bookRepository;
     private final StatsService statsService;
 
-    public StatsCommand(UserStatsRepository statsRepository,
+    public StatsCommandTest(UserStatsRepository statsRepository,
                         UserProgressRepository progressRepository,
                         BookRepository bookRepository,
                         StatsService statsService) {
