@@ -16,6 +16,11 @@ import java.util.List;
  * одинаковое деление на блоки, одинаковая нумерация с 1.
  * Правило «повторная загрузка перезаписывает уроки» тоже общее.
  * </p>
+ * <p>
+ * Автор (если он передан из источника, например разобран из названия
+ * страницы Викитеки) сохраняется в отдельный столбец; название книги
+ * хранится чистым — без скобок с автором.
+ * </p>
  */
 public class TextSplitterBookImportService implements BookImportService {
 
@@ -32,7 +37,7 @@ public class TextSplitterBookImportService implements BookImportService {
     }
 
     @Override
-    public Book importText(String title, String text) {
+    public Book importText(String title, String author, String text) {
         if (text == null || text.isBlank()) {
             return null;
         }
@@ -41,6 +46,12 @@ public class TextSplitterBookImportService implements BookImportService {
         Book book = existing != null ? existing : new Book(title);
         if (existing == null) {
             bookRepo.save(book);
+        }
+
+        // Автор сохраняем, только если он определён: наручные книги
+        // (например, из /upload) остаются с author = NULL.
+        if (book.getAuthor() == null && author != null && !author.isBlank()) {
+            book.setAuthor(author);
         }
 
         List<Lesson> lessons = splitter.split(text, book.getId());

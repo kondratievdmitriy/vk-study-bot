@@ -13,13 +13,22 @@ import ru.studybot.model.Book;
 public interface BookImportService {
 
     /**
-     * Создаёт книгу с уроками из текста. Если книга с таким названием уже есть —
+     * Создаёт книгу с уроками. Если книга с таким названием уже есть —
      * перезаписывает её уроки. Возвращает null, если текст не разбивается
      * ни на один урок (слишком короткий или пустой).
      *
-     * @param title название книги
-     * @param text  полный текст материала
+     * @param title  название книги (без автора)
+     * @param author автор или null, если не указан
+     * @param text   полный текст материала
      * @return сохранённая книга или null
      */
-    Book importText(String title, String text);
+    Book importText(String title, String author, String text);
+
+    /**
+     * Совместимый вызов без автора: старые вызовы (и часть платформ) —
+     * как раньше, автор просто не сохраняется.
+     */
+    default Book importText(String title, String text) {
+        return importText(title, null, text);
+    }
 }

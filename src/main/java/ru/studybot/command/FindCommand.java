@@ -15,7 +15,8 @@ import java.util.List;
  * Состояние диалога не хранится: /find <запрос> — выдаёт объединённый список
  * результатов с нумерацией и пометкой источника; /find <запрос> N — скачивает
  * N-й результат и создаёт книгу через {@link BookImportService} (тот же
- * пайплайн деления на уроки, что и в /upload).
+ * пайплайн деления на уроки, что и в /upload). Автор из результата поиска
+ * сохраняется в отдельный столбец, название книги остаётся чистым.
  * </p>
  */
 public class FindCommand implements Command {
@@ -129,7 +130,7 @@ public class FindCommand implements Command {
             return "❌ Не удалось скачать текст «" + result.getTitle() + "» ("
                     + result.getSourceName() + "). Попробуйте другой результат или /upload.";
         }
-        Book book = importer.importText(result.getTitle(), text);
+        Book book = importer.importText(result.getTitle(), result.getAuthor(), text);
         if (book == null) {
             return "❌ Из текста «" + result.getTitle() + "» не удалось выделить уроки. "
                     + "Возможно, он слишком короткий или неструктурированный.";

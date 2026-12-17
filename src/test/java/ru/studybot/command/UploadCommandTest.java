@@ -97,4 +97,15 @@ class UploadCommandTest {
         String result = command.execute(context);
         assertTrue(result.contains("Не удалось"));
     }
+
+    @Test
+    void parseTitleAndAuthor_extractsAuthorFromBrackets() {
+        assertArrayEquals(new String[]{"Горе от ума", "Грибоедов"},
+                UploadCommand.parseTitleAndAuthor("Горе от ума (Грибоедов)"));
+        assertArrayEquals(new String[]{"Стихотворения (1832)", null},
+                UploadCommand.parseTitleAndAuthor("Стихотворения (1832)"));
+        assertArrayEquals(new String[]{"Java ООП", null},
+                UploadCommand.parseTitleAndAuthor("Java ООП"));
+    }
+
 }

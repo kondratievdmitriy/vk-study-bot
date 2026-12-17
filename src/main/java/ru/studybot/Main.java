@@ -16,6 +16,8 @@ import ru.studybot.command.StatsCommand;
 import ru.studybot.command.SubmitCommand;
 import ru.studybot.command.TextSplitterBookImportService;
 import ru.studybot.command.UploadCommand;
+import ru.studybot.platform.Platform;
+import ru.studybot.platform.matrix.MatrixPlatform;
 import ru.studybot.platform.vk.VKPlatform;
 import ru.studybot.repository.BookRepository;
 import ru.studybot.repository.LessonRepository;
@@ -38,13 +40,14 @@ import ru.studybot.stats.AdaptiveQuizService;
 import ru.studybot.stats.StatsService;
 
 import java.time.Clock;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
  * Точка входа в приложение (Entry Point).
  */
 public class Main {
-    public static void main(String args) {
+    public static void main(String[] args) {
         String token = BotConfig.get("vk.access.token");
         int groupId = Integer.parseInt(BotConfig.get("vk.group.id"));
 
@@ -103,9 +106,33 @@ public class Main {
         registry.register(new RepeatCommand(statsService, adaptive, bookRepo, lessonRepo, progressRepo));
 
         Bot bot = new Bot(registry);
-        VKPlatform platform = new VKPlatform(token, groupId, bot);
 
-        ReminderScheduler scheduler = new ReminderScheduler(progressRepo, platform, clock);
+        // === ЗАДАЧА 7.1: две платформы одновременно ===
+        // platform.start() — блокирующий цикл (long polling у VK, /sync у Matrix),
+        // поэтому каждая платформа живёт в своём потоке-демоне. Если обе запустить
+        // в главном потоке подряд, вторая никогда не стартует.
+        List<Platform> platforms = new ArrayList<>();
+        platforms.add(new VKPlatform(token, groupId, bot));
+        String matrixToken = BotConfig.get("matrix.access.token");
+        if (matrixToken != null && !matrixToken.isBlank()) {
+            platforms.add(new MatrixPlatform(matrixToken,
+                    BotConfig.get("matrix.user.id"), bot));
+            System.out.println("Matrix-платформа подключена (/sync)");
+        } else {
+            System.out.println("matrix.access.token не задан — Matrix отключён, работает только VK");
+        }
+
+        for (Platform p : platforms) {
+            Thread t = new Thread(p::start, p.getClass().getSimpleName());
+            t.setDaemon(true);
+            t.start();
+        }
+        System.out.println("Платформы запущены: VK"
+                + (platforms.size() > 1 ? " + Matrix" : ""));
+
+        // Планировщику напоминаний пока шлём через VK; Matrix поддержан
+        // через сохранённый маппинг комнат в sendMessage.
+        ReminderScheduler scheduler = new ReminderScheduler(progressRepo, platforms.get(0), clock);
         scheduler.start();
 
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
@@ -113,6 +140,10 @@ public class Main {
             scheduler.stop();
         }));
 
-        platform.start(); // Запуск Long Poll (блокирующий вызов)
+        try {
+            Thread.currentThread().join(); // главный поток спит, демоны работают
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 }

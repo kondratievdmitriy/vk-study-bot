@@ -24,6 +24,12 @@ import java.util.logging.Logger;
  *    Текст разбивается на блоки-уроки.
  * </p>
  * <p>
+ * АВТОР: если название указано в виде «Название (Автор)», скобочная часть
+ * сохраняется в столбец author (та же схема, что и в /find для материалов
+ * из внешних источников). Год в скобках («Стихотворения (1832)») автором
+ * не считается. Если скобок нет — автор остаётся пустым.
+ * </p>
+ * <p>
  * Деление и сохранение выполняет {@link TextSplitterBookImportService} —
  * тот же пайплайн, что использует /find для материалов из внешних источников.
  * </p>
@@ -63,11 +69,12 @@ public class UploadCommand implements Command {
 
     @Override
     public String getDetailedHelp() {
-        return "/upload <Название книги> + прикреплённый файл — загрузка из файла (TXT, PDF, DOCX).\n"
-                + "/upload <Название книги> | <Текст> — загрузка текстом.\n"
+        return "/upload <Название> + прикреплённый файл — загрузка из файла (TXT, PDF, DOCX).\n"
+                + "/upload <Название> | <Текст> — загрузка текстом.\n"
+                + "Автор можно указать в скобках: «Название (Автор)» — сохранится в карточку книги.\n"
                 + "Текст автоматически разбивается на блоки-уроки.\n"
                 + "Повторная загрузка книги перезаписывает её уроки.\n"
-                + "Пример: /upload Java ООП | Глава 1: Инкапсуляция — это сокрытие деталей реализации...";
+                + "Пример: /upload Java ООП (Иванов) | Глава 1: Инкапсуляция — это сокрытие деталей реализации...";
     }
 
     @Override
@@ -82,11 +89,12 @@ public class UploadCommand implements Command {
     /** Сценарий 1: материал приходит файлом. Аргументы — название книги (опционально). */
     private String uploadFromFile(String fileUrl, String args) {
         String bookTitle = (args != null && !args.isBlank()) ? args.strip() : titleFromUrl(fileUrl);
+        String[] parts = parseTitleAndAuthor(bookTitle);
         try {
             Path tempFile = FileDownloader.downloadFile(fileUrl);
             String text = DocumentReader.readFile(tempFile.toString());
             Files.deleteIfExists(tempFile);
-            return saveMaterial(bookTitle, text);
+            return saveMaterial(parts[0], parts[1], text);
         } catch (IllegalArgumentException e) {
             return "❌ Ошибка: " + e.getMessage();
         } catch (Exception e) {
@@ -109,12 +117,13 @@ public class UploadCommand implements Command {
         if (parts.length < 2 || parts[1].isBlank()) {
             return "Ошибка: неверный формат. Используйте: Название книги | Текст (разделитель |)";
         }
-        return saveMaterial(parts[0].strip(), parts[1].strip());
+        String[] titleAndAuthor = parseTitleAndAuthor(parts[0].strip());
+        return saveMaterial(titleAndAuthor[0], titleAndAuthor[1], parts[1].strip());
     }
 
     /** Общая логика: деление на уроки через общий сервис и формирование ответа. */
-    private String saveMaterial(String bookTitle, String text) {
-        Book book = importService.importText(bookTitle, text);
+    private String saveMaterial(String bookTitle, String author, String text) {
+        Book book = importService.importText(bookTitle, author, text);
         if (book == null) {
             return "Ошибка: не удалось извлечь текст материала.";
         }
@@ -126,6 +135,29 @@ public class UploadCommand implements Command {
                 + "Книга: " + bookTitle + "\n"
                 + "Уроков: " + lessons.size() + "\n"
                 + "Номера уроков: " + first + "–" + last;
+    }
+
+    /**
+     * Разбирает аргумент команды на название и автора: «Название (Автор)».
+     * Возвращает массив из двух элементов: [0] — название, [1] — автор или null.
+     * Скобки с годом («Стихотворения (1832)») автором не считаются.
+     */
+    static String[] parseTitleAndAuthor(String input) {
+        if (input == null) {
+            return new String[]{null, null};
+        }
+        String value = input.strip();
+        if (value.endsWith(")")) {
+            int open = value.lastIndexOf('(');
+            if (open > 0) {
+                String inner = value.substring(open + 1, value.length() - 1).strip();
+                boolean isYear = inner.matches("\\d{1,4}(\\s*г(ода?)?\\.?.*)?");
+                if (!inner.isEmpty() && !isYear) {
+                    return new String[]{value.substring(0, open).strip(), inner};
+                }
+            }
+        }
+        return new String[]{value, null};
     }
 
     /** Если пользователь не указал название книги — берём имя файла. */

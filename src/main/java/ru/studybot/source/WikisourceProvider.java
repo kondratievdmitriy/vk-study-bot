@@ -6,15 +6,28 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Источник: русская Викитека (ru.wikisource.org), MediaWiki API без ключей.
  * Поиск: action=query&list=search. Текст: action=parse&prop=wikitext,
  * после чего викиразметка чистится {@link WikitextCleaner}.
+ * <p>
+ * Названия страниц Викитеки часто содержат автора в скобках
+ * («Горе от ума (Грибоедов)») и маркер варианта («/Версия 5»).
+ * Разбор в чистые поля — {@link #parseTitleAndAuthor(String)}: название
+ * уходит в title, скобочное содержимое — в author. Полное название страницы
+ * сохраняется в downloadUrl, так как скачивание идёт именно по нему.
+ * </p>
  */
 public class WikisourceProvider implements BookSourceProvider {
 
     private static final Duration TIMEOUT = Duration.ofSeconds(15);
+
+    /** «Название (Автор)/что угодно» — автор в скобках, хвост с косой отрезаем. */
+    private static final Pattern TITLE_WITH_AUTHOR =
+            Pattern.compile("^(.+?)\\s*\\(([^)]+)\\)\\s*(?:/.*)?$");
 
     private final String apiBaseUrl;
 
@@ -45,7 +58,7 @@ public class WikisourceProvider implements BookSourceProvider {
         if (!(root instanceof Map)) {
             return List.of();
         }
-        // ФИКС: массив search лежит внутри объекта "query" — {"query": {"search": [...]}}
+        // Массив search лежит внутри объекта "query" — {"query": {"search": [...]}}
         Map<String, Object> queryMap = JsonUtil.getObject(asMap(root), "query");
         List<Map<String, Object>> hits = JsonUtil.getArray(queryMap, "search");
         for (Map<String, Object> hit : hits) {
@@ -53,15 +66,39 @@ public class WikisourceProvider implements BookSourceProvider {
             if (pageTitle == null) {
                 continue;
             }
-            // Скачивание происходит по pageTitle через action=parse
+            // Скачивание происходит по полному pageTitle через action=parse
             String downloadUrl = apiBaseUrl + "?action=parse&format=json&prop=wikitext&page="
                     + encode(pageTitle);
-            results.add(new BookSearchResult(getName(), pageTitle, null, "ru", downloadUrl));
+            String[] parts = parseTitleAndAuthor(pageTitle);
+            results.add(new BookSearchResult(getName(), parts[0], parts[1], "ru", downloadUrl));
             if (results.size() >= limit) {
                 break;
             }
         }
         return results;
+    }
+
+    /**
+     * Разбирает название страницы Викитеки на чистые поля.
+     * Возвращает массив из двух элементов: [0] — название, [1] — автор или null.
+     * <p>
+     * Примеры:
+     * «Горе от ума (Грибоедов)» → «Горе от ума», «Грибоедов»;
+     * «Горе от ума (Грибоедов)/Версия 5» → «Горе от ума», «Грибоедов»;
+     * «Стихотворения (1832)» → «Стихотворения (1832)», null — год не автор.
+     * </p>
+     */
+    static String[] parseTitleAndAuthor(String pageTitle) {
+        if (pageTitle == null) {
+            return new String[]{null, null};
+        }
+        String clean = pageTitle.trim();
+        Matcher m = TITLE_WITH_AUTHOR.matcher(clean);
+        // Содержимое в скобках — год? Тогда это не автор, оставляем как есть.
+        if (m.matches() && !m.group(2).matches("\\d{1,4}(\\s*г(ода?)?\\.?.*)?")) {
+            return new String[]{m.group(1).strip(), m.group(2).strip()};
+        }
+        return new String[]{clean, null};
     }
 
     @Override
